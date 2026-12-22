@@ -97,6 +97,20 @@ test('calendar file skips cancelled and moved classes, and adds the moved one', 
   assert.match(f, /EXDATE:20261208T160000/); assert.match(f, /EXDATE:20261215T160000/); assert.doesNotMatch(f, /EXDATE:20261222/);
   assert.match(f, /DTSTART:20261216T100000/); assert.match(f, /Kids\\, level 1/); assert.match(f, /TRIGGER:-PT30M/);
 });
+test('every theme has a full, readable set of colours', () => {
+  const css = readFileSync(new URL('css/style.css', root), 'utf8');
+  const lum = h => { h = h.length === 4 ? h.replace(/\w/g, '$&$&') : h; const [r, g, b] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const pairs = ['ink bg', 'ink card', 'ink field', 'ink fill', 'ink clay-bg', 'ink sage-bg', 'ink honey-bg', 'ink raise', 'ink-2 fill', 'soft bg', 'soft card', 'soft field', 'soft fill', 'clay bg', 'clay card', 'sage card', 'on clay', 'on sage', 'on bad',
+    'clay-ink clay-bg', 'clay-ink card', 'sage-ink sage-bg', 'sage-ink card', 'honey-ink honey-bg', 'bad bad-bg', 'bad card', 'bad bg'];
+  const bad = [];
+  for (const [name] of L.THEMES) {
+    const line = css.split('\n').find(l => l.includes(`[data-theme=${name}] {`)); assert.ok(line, name);
+    const v = Object.fromEntries([...line.matchAll(/--([\w-]+): (#\w+)/g)].map(m => [m[1], m[2]]));
+    for (const p of pairs) { const [a, b] = p.split(' '); if (!(ratio(v[a], v[b]) >= 4.5)) bad.push(`${name}: ${p} ${ratio(v[a], v[b]).toFixed(2)}`); }
+  }
+  assert.deepEqual(bad, []);
+});
 test('offline file list matches the files on disk', () => {
   const sw = readFileSync(new URL('sw.js', root), 'utf8');
   const listed = [...sw.matchAll(/'\.\/([^']+)'/g)].map(m => m[1]);

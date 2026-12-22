@@ -210,7 +210,8 @@ export function nextRepeat(task, on = today()) {
   } while (d < on);
   return d;
 }
-export const DEFAULTS = { id: 'main', name: '', currency: '₹', feeDueDay: 5, alertMins: 30 };
+export const THEMES = [['terracotta', 'Terracotta'], ['rose', 'Rose'], ['lavender', 'Lavender'], ['ocean', 'Ocean'], ['garden', 'Garden'], ['night', 'Night']];
+export const DEFAULTS = { theme: 'terracotta', id: 'main', name: '', currency: '₹', feeDueDay: 5, alertMins: 30 };
 export const settingsOf = S => ({ ...DEFAULTS, ...(byId(S.settings, 'main') || {}) });
 
 /* ---------- calendar (.ics) files ---------- */

@@ -15,6 +15,7 @@ const route = () => location.hash.replace(/^#\//, '').split('/').map(decodeURICo
 const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent), installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
 const installTip = () => iPhone && !installed ? `<div class="card banner install">${icon('share')}<div><strong>Add this app to your Home Screen first</strong><p>Tap Share in Safari, then “Add to Home Screen”, and open it from there. Anything you enter in Safari does not carry over.</p></div></div>` : '';
 function render() {
+  self.applyTheme(L.settingsOf(S).theme);
   const [name = 'today', ...args] = route(), key = VIEWS[name] ? name : 'today', tab = PARENT[key] || key;
   main.innerHTML = (key === 'today' ? installTip() : '') + VIEWS[key](...args);
   document.getElementById('nav').innerHTML = `<div class="brand">${icon('yarn')}Sm-Art</div>` + TABS.map(([k, l]) => `<a href="#/${k}" ${k === tab ? 'aria-current="page"' : ''}>${icon(k)}<span>${l}</span></a>`).join('');
@@ -73,6 +74,7 @@ const ACT = {
   people: d => { ui.people = d.v; render(); }, 'money-tab': d => { ui.moneyTab = d.v; render(); }, 'task-tab': d => { ui.taskTab = d.v; render(); }, 'order-tab': d => { ui.orderTab = d.v; render(); },
   month: d => { ui.month = L.addMonths(ui.month, Number(d.v)); render(); },
   'ics-batch': d => F.icsClasses([get('batches', d.id)]), 'ics-all': () => F.icsClasses(S.batches.filter(b => !b.ended)), 'ics-fees': F.icsFees,
+  theme: d => { put('settings', { ...L.settingsOf(S), theme: d.v }); render(); },
   async backup() { if (await giveFile(`sm-art-${L.today()}.json`, 'application/json', await exportAll())) { put('settings', { ...L.settingsOf(S), lastBackup: L.today() }); render(); toast('Backup saved'); } },
 };
 const settingsMoney = n => L.settingsOf(S).currency + Number(n).toLocaleString('en-IN');

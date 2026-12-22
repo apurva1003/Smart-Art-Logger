@@ -1,7 +1,7 @@
 // Keeps the app working offline. Change VERSION whenever you publish new files.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const FILES = ['./', './index.html', './manifest.webmanifest', './css/style.css',
-  './js/app.js', './js/db.js', './js/forms.js', './js/logic.js', './js/ui.js', './js/views.js',
+  './js/app.js', './js/db.js', './js/forms.js', './js/logic.js', './js/theme.js', './js/ui.js', './js/views.js',
   './fonts/figtree-latin-wght-normal.woff2', './fonts/figtree-latin-ext-wght-normal.woff2',
   './fonts/fredoka-latin-wght-normal.woff2', './fonts/fredoka-latin-ext-wght-normal.woff2',
   './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];

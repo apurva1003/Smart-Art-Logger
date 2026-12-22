@@ -30,6 +30,7 @@ Add any new file to the list in `sw.js` too (a test checks this).
 | `js/logic.js` | Rules for the schedule, fees, earnings, summary and calendar files |
 | `js/db.js` | Storage, backup and restore |
 | `js/views.js`, `js/forms.js` | Screens and add/edit forms |
+| `css/style.css` | Styles, with the colour themes at the top |
 | `js/app.js` | Navigation, taps, autosave, offline start |
 
 ## Adding cloud backup later
