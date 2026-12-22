@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import * as L from '../js/logic.js';
+
+const root = new URL('..', import.meta.url);
+const state = o => ({ batches: [], students: [], sessions: [], holidays: [], fees: [], centerpay: [], tasks: [], orders: [], shopping: [], settings: [], ...o });
+// 2026-12-01 is a Tuesday
+const batch = (o = {}) => ({ id: 'b1', name: 'Kids', place: 'center', rate: 500, startDate: '2026-12-01',
+  slots: [{ id: 's1', day: 2, start: '16:00', end: '17:00', from: '2026-12-01', to: null }], ...o });
+const rec = (odate, o = {}) => ({ id: L.occId('b1', 's1', odate), kind: 'regular', batchId: 'b1', slotId: 's1', odate, ...o });
+const dec = S => L.occurrences(S, '2026-12-01', '2026-12-31');
+
+test('weekly classes repeat on their weekday', () => {
+  assert.deepEqual(dec(state({ batches: [batch()] })).map(o => o.date), ['2026-12-01', '2026-12-08', '2026-12-15', '2026-12-22', '2026-12-29']);
+});
+test('a moved class shows once, on its new date', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-08', { date: '2026-12-10', start: '10:00', end: '11:00' })] });
+  assert.deepEqual(dec(S).map(o => o.date), ['2026-12-01', '2026-12-10', '2026-12-15', '2026-12-22', '2026-12-29']);
+  assert.equal(L.occurrences(S, '2026-12-08', '2026-12-08').length, 0);
+  assert.equal(L.findOcc(S, 'b1~s1~2026-12-08').date, '2026-12-10');
+});
+test('holidays only affect their own place, and a class can be held anyway', () => {
+  const h = { id: 'h', from: '2026-12-08', to: '2026-12-15', scope: 'center' };
+  const st = S => dec(S).map(o => o.status);
+  assert.deepEqual(st(state({ batches: [batch()], holidays: [h] })), ['on', 'holiday', 'holiday', 'on', 'on']);
+  assert.ok(st(state({ batches: [batch({ place: 'home' })], holidays: [h] })).every(x => x === 'on'));
+  assert.equal(st(state({ batches: [batch()], holidays: [h], sessions: [rec('2026-12-08', { ignoreHoliday: true })] }))[1], 'on');
+});
+test('changing a class time keeps past classes and future plans', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-22', { plan: 'x' })] });
+  const r = L.applySchedule(S, S.batches[0], [{ id: 's1', day: 2, start: '18:00', end: '19:00' }], '2026-12-10');
+  S.batches[0].slots = r.slots;
+  assert.deepEqual(dec(S).map(o => o.start), ['16:00', '16:00', '18:00', '18:00', '18:00']);
+  assert.equal(dec(S)[3].rec.plan, 'x');
+});
+test('changing the weekday carries plans to the new day', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-22', { plan: 'x' })] });
+  const r = L.applySchedule(S, S.batches[0], [{ id: 's1', day: 4, start: '16:00', end: '17:00' }], '2026-12-10');
+  assert.equal(r.moves[0].rec.odate, '2026-12-24');
+  S.batches[0].slots = r.slots; S.sessions = [r.moves[0].rec];
+  assert.deepEqual(dec(S).map(o => o.date), ['2026-12-01', '2026-12-08', '2026-12-10', '2026-12-17', '2026-12-24', '2026-12-31']);
+  assert.equal(L.findOcc(S, r.moves[0].rec.id).rec.plan, 'x');
+});
+test('removing a slot reports its planned classes', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-22', { plan: 'x' })] });
+  const r = L.applySchedule(S, S.batches[0], [], '2026-12-10');
+  assert.equal(r.dropped.length, 1); assert.equal(r.slots[0].to, '2026-12-09');
+});
+test('center pay counts attended classes at the rate saved with each class', () => {
+  const S = state({ batches: [batch({ rate: 900 })], sessions: [rec('2026-12-01', { mark: 'present', rate: 500 }), rec('2026-12-08', { mark: 'absent', rate: 500 }),
+    rec('2026-12-15', { mark: 'present', rate: 650 }), { id: 'm', kind: 'makeup', batchId: 'b1', date: '2026-12-16', start: '10:00', end: '11:00', mark: 'present', rate: 500 }],
+    centerpay: [{ id: '2026-12', payments: [{ amount: 1000, date: '2027-01-03' }] }] });
+  const c = L.centerMonth(S, '2026-12');
+  assert.equal(c.earned, 1650); assert.equal(c.due, 650); assert.equal(c.missed.length, 1);
+  assert.equal(L.centerPending(S, '2026-12-28').length, 0);
+  assert.equal(L.centerPending(S, '2027-01-02').length, 1);
+});
+test('fees: a new fee never changes earlier months; part payments and overdue', () => {
+  const st = { id: 'a', name: 'A', batchIds: [], joined: '2024-01-01', feeStart: '2026-10', feeHistory: [{ from: '2026-10', amount: 1000 }] };
+  st.feeHistory = L.setFee(st, 1200, '2026-12');
+  const S = state({ students: [st], fees: [{ id: 'a~2026-10', payments: [{ amount: 1000, date: '2026-10-04' }] }, { id: 'a~2026-11', payments: [{ amount: 400, date: '2026-11-04' }] }] });
+  assert.equal(L.feeFor(S, st, '2026-09').status, 'none');
+  assert.deepEqual(L.feesPending(S, '2026-12-03').map(f => [f.month, f.due, f.status]), [['2026-11', 600, 'overdue'], ['2026-12', 1200, 'due']]);
+  st.left = '2026-11-20';
+  assert.equal(L.feesPending(S, '2026-12-03').length, 1);
+});
+test('clashes ignore cancelled classes and touching times', () => {
+  const S = state({ batches: [batch()] });
+  assert.equal(L.clashesOn(S, { date: '2026-12-08', start: '16:30', end: '17:30' }).length, 1);
+  assert.equal(L.clashesOn(S, { date: '2026-12-08', start: '17:00', end: '18:00' }).length, 0);
+  S.sessions = [rec('2026-12-08', { cancelled: true })];
+  assert.equal(L.clashesOn(S, { date: '2026-12-08', start: '16:30', end: '17:30' }).length, 0);
+  assert.deepEqual(L.weeklyClashes(S, [{ day: 2, start: '16:30', end: '18:00' }], 'zz', '2026-12-02'), ['Kids']);
+});
+test('make-ups stay on the list until arranged', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-08', { cancelled: true, needsMakeup: true })] });
+  assert.equal(L.makeupsNeeded(S).length, 1);
+  S.sessions.push({ id: 'm', kind: 'makeup', batchId: 'b1', forId: 'b1~s1~2026-12-08', date: '2026-12-09', start: '10:00', end: '11:00' });
+  assert.equal(L.makeupsNeeded(S).length, 0);
+});
+test('repeating tasks: overdue catches up, month ends hold', () => {
+  assert.equal(L.nextRepeat({ date: '2026-12-10', repeat: 'daily' }, '2026-12-22'), '2026-12-22');
+  assert.equal(L.nextRepeat({ date: '2027-01-31', repeat: 'monthly' }, '2027-01-31'), '2027-02-28');
+  assert.equal(L.nextRepeat({ date: '2027-02-28', repeat: 'monthly', anchor: 31 }, '2027-02-28'), '2027-03-31');
+});
+test('summary counts money by the day it was received', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-01', { mark: 'present', rate: 500, attendance: { a: 'p', b: 'p', c: 'a' } })],
+    orders: [{ id: 'o', price: 900, status: 'making', payments: [{ amount: 300, date: '2026-12-02' }, { amount: 100, date: '2026-11-02' }] }],
+    shopping: [{ id: 'x', bought: true, boughtOn: '2026-12-05', cost: 120 }] });
+  const m = L.summary(S, '2026-12');
+  assert.equal(m.received, 300); assert.equal(m.center.earned, 500); assert.equal(m.rate, 67); assert.equal(m.spent, 120);
+});
+test('calendar file skips cancelled and moved classes, and adds the moved one', () => {
+  const S = state({ batches: [batch({ name: 'Kids, level 1' })], sessions: [rec('2026-12-08', { cancelled: true }), rec('2026-12-15', { date: '2026-12-16', start: '10:00', end: '11:00' })] });
+  const f = L.icsFile(L.classEvents(S, S.batches, '2026-12-02'));
+  assert.match(f, /EXDATE:20261208T160000/); assert.match(f, /EXDATE:20261215T160000/); assert.doesNotMatch(f, /EXDATE:20261222/);
+  assert.match(f, /DTSTART:20261216T100000/); assert.match(f, /Kids\\, level 1/); assert.match(f, /TRIGGER:-PT30M/);
+});
+test('offline file list matches the files on disk', () => {
+  const sw = readFileSync(new URL('sw.js', root), 'utf8');
+  const listed = [...sw.matchAll(/'\.\/([^']+)'/g)].map(m => m[1]);
+  for (const f of listed) assert.ok(existsSync(new URL(f, root)), `${f} is missing`);
+  for (const d of ['js', 'css', 'icons', 'fonts']) for (const f of readdirSync(new URL(d + '/', root)))
+    if (!/LICENSE/.test(f)) assert.ok(listed.includes(`${d}/${f}`), `${d}/${f} is not cached`);
+});
