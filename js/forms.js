@@ -30,7 +30,7 @@ export function batchForm(id, done) {
       ${choice('Teaching', 'subject', b?.subject || 'art', [['art', 'Art'], ['crochet', 'Crochet'], ['both', 'Both']])}
       <div data-rate>${field('Earning per session', 'rate', b?.rate ?? '', { type: 'number', hint: b ? 'Applies to classes you have not marked yet.' : 'You can change it for any single session.' })}</div>
       ${b?.ended ? '' : `<fieldset class="field"><legend>Weekly class times</legend><div data-slots>${slots.map(slotRow).join('')}</div><button type="button" class="btn small" data-more>${icon('plus')}Add another day</button>${b ? '<small>New times start from today. Past classes stay as they were.</small>' : ''}</fieldset><p class="hint-warn" data-clash hidden></p>`}
-      ${b ? '' : field('First class on or after', 'startDate', t, { type: 'date', required: true, hint: 'Choose an earlier date to record past classes.' })}
+      ${field('Batch starts on', 'startDate', b?.startDate || t, { type: 'date', required: true, hint: b ? 'Move it earlier to record older classes. Classes you have already marked always stay.' : 'Choose an earlier date to record past classes.' })}
       ${field('Notes', 'notes', b?.notes, { area: true, rows: 2 })}`,
     onOpen(f) {
       f.querySelector('[data-more]')?.addEventListener('click', () => { const last = readSlots(f).pop(); f.querySelector('[data-slots]').insertAdjacentHTML('beforeend', slotRow({ id: uid(), day: ((last?.day ?? 0) + 1) % 7, start: last?.start || '16:00', end: last?.end || '17:00' })); f.dispatchEvent(new Event('input')); });
@@ -45,12 +45,15 @@ export function batchForm(id, done) {
       const bad = has(d, 'name', 'Please give the batch a name.'); if (bad) return bad;
       const next = b?.ended ? null : readSlots(f);
       if (next?.some(s => !s.start || !s.end || s.end <= s.start)) return 'Each class must end after it starts.';
-      const rec = { ...(b || { startDate: d.startDate, slots: [] }), name: trim(d.name), place: b?.place || d.place, subject: d.subject, rate: num(d.rate), notes: trim(d.notes) };
+      if (b?.ended && d.startDate > b.ended) return 'The start date is after the batch ended.';
+      const moved = b && d.startDate !== b.startDate;
+      const rec = { ...(b || { slots: [] }), startDate: d.startDate, ...(moved ? { slots: L.moveStart(b, d.startDate) } : {}), name: trim(d.name), place: b?.place || d.place, subject: d.subject, rate: num(d.rate), notes: trim(d.notes) };
       let plan = null;
+      const early = moved ? S.sessions.filter(r => r.batchId === b.id && r.kind === 'regular' && !r.mark && !r.removed && r.odate < d.startDate) : [];
       if (next) {
         plan = L.applySchedule(S, rec, next, b ? L.today() : rec.startDate);
-        const lost = plan.dropped.filter(r => r.plan || r.materials?.length);
-        if (lost.length && !await ask('Remove planned classes?', `${plural(lost.length, 'upcoming class has', 'upcoming classes have')} a plan that will be lost with this change.`, 'Remove them')) return 'Nothing was changed.';
+        const lost = [...plan.dropped, ...early].filter(r => !r.removed && (r.plan || r.log || r.materials?.length));
+        if (lost.length && !await ask('Remove planned classes?', `${plural(lost.length, 'class has', 'classes have')} notes and will leave your calendar with this change.`, 'Remove them')) return 'Nothing was changed.';
         rec.slots = plan.slots;
       }
       const saved = put('batches', rec);
@@ -60,7 +63,7 @@ export function batchForm(id, done) {
     },
     danger: b && {
       label: b.ended ? 'Delete batch' : 'End batch', async run() {
-        const kept = S.sessions.some(r => r.batchId === b.id && (r.mark || r.log));
+        const kept = S.sessions.some(r => r.batchId === b.id && !r.removed && (r.mark || r.log));
         if (!b.ended) {
           if (!await ask('End this batch?', kept ? 'It leaves your calendar from today. Its past classes and earnings stay.' : 'It leaves your calendar from today.', 'End batch')) return false;
           const y = L.addDays(L.today(), -1);
@@ -79,7 +82,7 @@ export function batchForm(id, done) {
 }
 
 /* ---------- students ---------- */
-export function studentForm(id, batchId, done) {
+export function studentForm(id, batchId, done, added) {
   const s = id && get('students', id), now = L.monthOf(L.today());
   const opts = S.batches.filter(b => !b.ended || s?.batchIds.includes(b.id)).map(b => [b.id, b.name]);
   const isHome = f => [...f.querySelectorAll('[name=batch]:checked')].some(c => get('batches', c.value)?.place === 'home');
@@ -88,15 +91,15 @@ export function studentForm(id, batchId, done) {
     body: `${field('Name', 'name', s?.name, { required: true })}
       ${opts.length ? checks('Batches', 'batch', s?.batchIds || (batchId ? [batchId] : []), opts) : '<p class="soft">You have no batches yet. You can add this student to one later.</p>'}
       <div data-fee>${row(field('Monthly fee', 'fee', s?.feeHistory?.length ? L.feeRate(s, now) : '', { type: 'number', hint: s?.feeStart ? 'A new fee applies from this month.' : '' }), field('Track fees from', 'feeStart', s?.feeStart || now, { type: 'month', attrs: 'pattern="\\d{4}-\\d{2}"' }))}</div>
-      ${row(field('Age', 'age', s?.age, { type: 'number' }), field('Joined on', 'joined', s?.joined || L.today(), { type: 'date', required: true }))}
+      ${row(field('Age', 'age', s?.age, { type: 'number' }), field('Joined on', 'joined', s?.joined || '', { type: 'date', hint: 'Leave empty if they were there from the start.' }))}
       ${field('Level', 'level', s?.level, { ph: 'e.g. Beginner' })}
       ${row(field('Parent’s name', 'parent', s?.parent), field('Phone', 'phone', s?.phone, { type: 'tel' }))}
       ${field('Notes', 'notes', s?.notes, { area: true, rows: 2, ph: 'Interests, allergies, anything to remember' })}
       ${s ? field('Left on (if they stopped)', 'left', s.left || '', { type: 'date' }) : ''}`,
     onInput(f) { f.querySelector('[data-fee]').hidden = !isHome(f); },
-    save(d, f) {
+    async save(d, f) {
       const bad = has(d, 'name', 'Please enter the student’s name.'); if (bad) return bad;
-      if (d.left && d.left < d.joined) return 'The leaving date is before the joining date.';
+      if (d.left && d.joined && d.left < d.joined) return 'The leaving date is before the joining date.';
       const home = isHome(f);
       if (home && !/^\d{4}-\d{2}$/.test(d.feeStart)) return 'Enter the month as year-month, for example 2026-12.';
       const rec = { ...(s || {}), name: trim(d.name), batchIds: [...f.querySelectorAll('[name=batch]:checked')].map(c => c.value).concat((s?.batchIds || []).filter(i => !opts.some(o => o[0] === i))),
@@ -105,13 +108,35 @@ export function studentForm(id, batchId, done) {
         rec.feeStart = d.feeStart;
         rec.feeHistory = s?.feeHistory?.length ? L.setFee(s, num(d.fee), now) : [{ from: d.feeStart, amount: num(d.fee) }];
       } else if (s?.feeHistory?.length) rec.feeHistory = L.setFee(s, 0, L.addMonths(now, 1)); // stop after this month
-      const saved = put('students', rec); done(s || batchId ? null : `#/student/${encodeURIComponent(saved.id)}`); toast(s ? 'Student saved' : `${rec.name} added`);
+      const same = !s && S.students.find(x => x.name.trim().toLowerCase() === rec.name.toLowerCase());
+      if (same) {
+        if (!await ask('Is this the same student?', `You already have ${esc(same.name)}. Using that entry keeps their attendance and fees together.`, 'Use existing student', '')) return 'To add a different child with the same name, include a surname or initial.';
+        const fee = rec.feeStart && !same.feeStart ? { feeStart: rec.feeStart, feeHistory: rec.feeHistory } : {};
+        put('students', { ...same, ...fee, left: null, batchIds: [...new Set([...same.batchIds, ...rec.batchIds])] });
+        added?.(same.id); done(batchId || added ? null : `#/student/${encodeURIComponent(same.id)}`); toast(`${same.name} added`); return;
+      }
+      const saved = put('students', rec); added?.(saved.id); done(s || added || batchId ? null : `#/student/${encodeURIComponent(saved.id)}`); toast(s ? 'Student saved' : `${rec.name} added`);
     },
     danger: s && { label: 'Delete', async run() {
-      if (S.sessions.some(r => r.attendance?.[s.id]) || S.fees.some(r => r.id.startsWith(s.id + '~') && r.payments?.length)) { toast('This student has attendance or payments. Enter a “Left on” date instead to keep your records.'); return false; }
+      if (S.sessions.some(r => !r.removed && r.attendance?.[s.id]) || S.fees.some(r => r.id.startsWith(s.id + '~') && r.payments?.length)) { toast('This student has attendance or payments. Enter a “Left on” date instead to keep your records.'); return false; }
       if (!await ask('Delete this student?', 'This cannot be undone.', 'Delete')) return false;
       remove('students', s.id); done('#/students');
     } },
+  });
+}
+
+export function mergeForm(id, done) {
+  const s = get('students', id), low = x => x.name.trim().toLowerCase();
+  const others = S.students.filter(x => x.id !== id).sort((a, b) => (low(b) === low(s)) - (low(a) === low(s)) || a.name.localeCompare(b.name));
+  const label = x => `${x.name} (${x.batchIds.map(i => get('batches', i)?.name).filter(Boolean).join(', ') || 'no batch'})`;
+  sheet({
+    title: 'Merge a duplicate', submit: 'Merge into one',
+    body: `<p class="meta">Choose the other entry for ${esc(s.name)}. Its attendance, payments and batches move here, and the extra entry is deleted. This cannot be undone.</p>${field('Duplicate entry', 'other', others[0]?.id, { options: others.map(x => [x.id, label(x)]) })}`,
+    save(d) {
+      const m = L.mergeStudents(S, id, d.other);
+      m.sessions.forEach(r => put('sessions', r)); m.fees.forEach(r => put('fees', r)); m.dropFees.forEach(x => remove('fees', x));
+      put('students', m.student); remove('students', d.other); done(); toast('Merged into one student');
+    },
   });
 }
 
@@ -126,38 +151,97 @@ function clashHint(f, ignoreId) {
 }
 const when = (date, start, end) => field('Date', 'date', date, { type: 'date', required: true }) + row(field('Starts', 'start', start, { type: 'time', required: true }), field('Ends', 'end', end, { type: 'time', required: true })) + '<p class="hint-warn" data-clash hidden></p>';
 
-export function moveForm(id, done) {
-  const o = L.findOcc(S, id);
+export function classForm(id, done) {
+  const o = L.findOcc(S, id), r = o.rec, one = o.batch.oneOff, past = o.date <= L.today();
   sheet({
-    title: 'Reschedule class', submit: 'Move class', body: `<p class="meta">Now: ${fmt(o.date)}, ${span(o)}. Only this class moves.</p>${when(o.date, o.start, o.end)}`,
-    onOpen: f => { f.dataset.batch = o.batch.id; }, onInput: f => clashHint(f, id),
+    title: 'Edit class',
+    body: `${one ? oneOffFields(r) : `<p class="meta">${esc(o.batch.name)}. Changes here are for this class only.</p>`}${when(o.date, o.start, o.end)}
+      <div data-rate>${field('Earning for this session', 'rate', L.rateOf(o), { type: 'number' })}</div>
+      ${field('Plan', 'plan', r.plan, { area: true, rows: 2 })}${past ? field('What did you do?', 'log', r.log, { area: true, rows: 2 }) + field('Next time', 'next', r.next, { area: true, rows: 2 }) : ''}`,
+    onOpen: f => { if (!one) f.dataset.batch = o.batch.id; },
+    onInput(f) { clashHint(f, id); f.querySelector('[data-rate]').hidden = (one ? f.elements.place.value : o.batch.place) !== 'center'; },
     save(d) {
+      if (one && !trim(d.title)) return 'Please name the class.';
       if (d.end <= d.start) return 'The class must end after it starts.';
-      patchClass(id, { date: d.date, start: d.start, end: d.end }); done(); toast(`Class moved to ${fmt(d.date)}`);
+      if (o.mark && d.date > L.today()) return 'Attendance is already marked, so this class cannot move to a future date.';
+      const p = { plan: d.plan }; if (past) Object.assign(p, { log: d.log, next: d.next });
+      if (one) Object.assign(p, { title: trim(d.title), place: d.place, subject: d.subject });
+      if (d.date !== o.date || d.start !== o.start || d.end !== o.end) Object.assign(p, { date: d.date, start: d.start, end: d.end });
+      if (d.rate !== '' && num(d.rate) !== L.rateOf(o)) p.rate = num(d.rate);
+      patchClass(id, p); done(); toast('Class saved');
     },
-    danger: o.moved && { label: 'Back to usual time', run() { patchClass(id, { date: null, start: null, end: null }); done(); } },
+    danger: o.moved && !o.mark && { label: 'Back to usual time', run() { patchClass(id, { date: null, start: null, end: null }); done(); } },
   });
 }
 export function cancelForm(id, done) {
-  sheet({ title: 'Cancel this class?', submit: 'Cancel class', body: field('Reason (optional)', 'reason', '', { ph: 'e.g. Unwell' }) + toggle('Remind me to arrange a make-up class', 'needsMakeup', true),
+  const o = L.findOcc(S, id);
+  sheet({ title: 'Cancel this class?', submit: 'Cancel class', body: `<p class="meta">${esc(o.batch.name)}, ${fmt(o.date)}.${o.mark ? ' Its attendance and earning will stop counting. You can undo this later.' : ''}</p>${field('Reason (optional)', 'reason', '', { ph: 'e.g. Unwell' })}${o.batch.oneOff ? '' : toggle('Remind me to arrange a make-up class', 'needsMakeup', true)}`,
     save(d) { patchClass(id, { cancelled: true, reason: trim(d.reason), needsMakeup: !!d.needsMakeup }); done(); toast('Class cancelled'); } });
 }
-// kind 'makeup' (optionally for one class and one student) or 'extra'
+export async function deleteClass(id, done) {
+  const o = L.findOcc(S, id); if (!o) return;
+  if ((o.mark || Object.keys(o.rec.attendance || {}).length) && !await ask('Delete this class?', 'Its attendance, notes and earning will be removed from your records.', 'Delete class')) return;
+  if (o.kind === 'regular') patchClass(id, { removed: true }); else remove('sessions', id);
+  done('gone');
+  toast('Class deleted', 'Undo', () => { put('sessions', o.kind === 'regular' ? { ...get('sessions', id), removed: false } : o.rec); done(); }, 8000);
+}
+const oneOffFields = r => `${field('Class name', 'title', r?.title, { ph: 'e.g. Holiday workshop' })}${choice('Where', 'place', r?.place || 'center', Object.entries(PLACE))}${choice('Teaching', 'subject', r?.subject || 'art', [['art', 'Art'], ['crochet', 'Crochet'], ['both', 'Both']])}`;
+const active = () => S.students.filter(s => !s.left).sort((a, b) => a.name.localeCompare(b.name));
+// kind 'makeup' (optionally for one class and one student) or 'extra' (for a batch, or on its own)
 export function oneOffForm({ kind, batchId, forId, studentId, date }, done) {
-  const src = forId && L.findOcc(S, forId), live = S.batches.filter(b => !b.ended || b.id === (src?.batch.id));
-  if (!live.length) return toast('Add a batch first.');
-  const who = studentId && get('students', studentId);
-  const v = src || L.currentSlots(live.find(b => b.id === batchId) || live[0])[0] || { start: '16:00', end: '17:00' };
+  const src = forId && L.findOcc(S, forId), live = S.batches.filter(b => !b.ended || b.id === src?.batch.id), extra = kind === 'extra';
+  if (!live.length && !extra && !src) return toast('Add a batch first.');
+  const who = studentId && get('students', studentId), srcOne = src?.batch.oneOff;
+  const v = src || L.currentSlots(live.find(b => b.id === batchId) || (extra ? { slots: [] } : live[0]))[0] || { start: '16:00', end: '17:00' };
   sheet({
-    title: kind === 'makeup' ? 'Make-up class' : 'Extra class', submit: 'Add class',
-    body: `${src ? `<p class="meta">For ${esc(who ? who.name : src.batch.name)}, ${who ? 'absent' : 'class'} on ${fmt(src.date)}</p><input type="hidden" name="batchId" value="${esc(src.batch.id)}">` : field('Batch', 'batchId', batchId || live[0].id, { options: live.map(b => [b.id, b.name]) })}${when(date || L.addDays(L.today(), 1), v.start, v.end)}`,
-    onInput: f => clashHint(f),
-    save(d) {
+    title: extra ? 'New class' : 'Make-up class', submit: 'Add class',
+    body: `${src ? `<p class="meta">For ${esc(who ? who.name : src.batch.name)}, ${who ? 'absent' : 'class'} on ${fmt(src.date)}</p><input type="hidden" name="batchId" value="${srcOne ? '' : esc(src.batch.id)}">`
+      : field('Batch', 'batchId', batchId || (extra ? '' : live[0].id), { options: [...(extra ? [['', 'Not part of a batch']] : []), ...live.map(b => [b.id, b.name])] })}
+      ${extra ? `<div data-one>${oneOffFields()}</div>` : ''}${when(date || (extra ? L.today() : L.addDays(L.today(), 1)), v.start, v.end)}
+      ${extra ? `<div data-one><div data-rate>${field('Earning for this session', 'rate', '', { type: 'number' })}</div>${active().length ? checks('Students', 'student', [], active().map(s => [s.id, s.name])) : ''}</div>` : ''}`,
+    onInput(f) {
+      clashHint(f); if (!extra) return;
+      f.querySelectorAll('[data-one]').forEach(x => { x.hidden = !!f.elements.batchId.value; });
+      f.querySelector('[data-rate]').hidden = f.elements.place.value !== 'center';
+    },
+    save(d, f) {
+      const one = extra && !d.batchId;
+      if (one && !trim(d.title)) return 'Please name the class.';
       if (d.end <= d.start) return 'The class must end after it starts.';
-      const r = put('sessions', { kind, batchId: d.batchId, date: d.date, start: d.start, end: d.end, ...(forId ? { forId: who ? null : forId, fromId: forId } : {}), ...(who ? { studentIds: [who.id] } : {}) });
+      const own = one ? { title: trim(d.title), place: d.place, subject: d.subject, rate: num(d.rate), studentIds: [...f.querySelectorAll('[name=student]:checked')].map(c => c.value) }
+        : srcOne ? { title: src.batch.name, place: src.batch.place, subject: src.batch.subject, rate: L.rateOf(src), studentIds: src.rec.studentIds || [] } : {};
+      const r = put('sessions', { kind, batchId: d.batchId || null, date: d.date, start: d.start, end: d.end, ...own, ...(forId ? { forId: who ? null : forId, fromId: forId } : {}), ...(who ? { studentIds: [who.id] } : {}) });
       done(`#/class/${encodeURIComponent(r.id)}`); toast('Class added');
     },
   });
+}
+// Who is in one class. Batch classes can take guests; other classes keep their own list.
+export function pickForm(id, done) {
+  const o = L.findOcc(S, id), own = o.batch.oneOff || o.rec.studentIds?.length, inNow = L.roster(S, o).map(s => s.id);
+  const opts = active().concat(S.students.filter(s => s.left && inNow.includes(s.id))).filter(s => own || !inNow.includes(s.id)).map(s => [s.id, s.name]);
+  const add = sid => { const x = L.findOcc(S, id); if (L.roster(S, x).some(s => s.id === sid)) return; const k = own ? 'studentIds' : 'guestIds'; patchClass(id, { [k]: [...(x.rec[k] || []), sid] }); };
+  const s = sheet({
+    title: own ? 'Students in this class' : 'Add students',
+    body: `${opts.length ? checks(own ? 'Tick everyone who belongs to this class' : 'From your other students, for this class only', 'who', own ? inNow : [], opts) : '<p class="soft">Everyone you have is already in this class.</p>'}<button type="button" class="btn" data-new>${icon('plus')}New student</button>`,
+    onOpen: (f, close) => { f.querySelector('[data-new]').onclick = () => { close(); studentForm(null, o.batch.oneOff ? null : o.batch.id, done, add); }; },
+    ...(opts.length ? { save(d, f) {
+      const ids = [...f.querySelectorAll('[name=who]:checked')].map(c => c.value);
+      if (!own) { if (!ids.length) return 'Tick at least one student.'; patchClass(id, { guestIds: [...(o.rec.guestIds || []), ...ids] }); return void done(); }
+      if (!ids.length && !o.batch.oneOff) return 'Keep at least one student.';
+      patchClass(id, { studentIds: ids, guestIds: [], attendance: Object.fromEntries(Object.entries(o.rec.attendance || {}).filter(([k]) => ids.includes(k))) }); done();
+    } } : {}),
+  });
+  return s;
+}
+// Marks students. Marking someone on a class before their joining date moves that date back.
+export function markStudents(id, marks) {
+  const o = L.findOcc(S, id), a = { ...o.rec.attendance };
+  for (const [sid, v] of Object.entries(marks)) {
+    if (!v) { delete a[sid]; continue; }
+    a[sid] = v; const s = get('students', sid);
+    if (s.joined && s.joined > o.date && s.batchIds.includes(o.batch.id)) put('students', { ...s, joined: o.date });
+  }
+  patchClass(id, { attendance: a });
 }
 export function rateForm(id, done) {
   const o = L.findOcc(S, id);

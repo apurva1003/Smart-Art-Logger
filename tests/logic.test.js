@@ -97,6 +97,44 @@ test('calendar file skips cancelled and moved classes, and adds the moved one', 
   assert.match(f, /EXDATE:20261208T160000/); assert.match(f, /EXDATE:20261215T160000/); assert.doesNotMatch(f, /EXDATE:20261222/);
   assert.match(f, /DTSTART:20261216T100000/); assert.match(f, /Kids\\, level 1/); assert.match(f, /TRIGGER:-PT30M/);
 });
+test('a deleted weekly class stays off the calendar, its earnings and the calendar file', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-08', { mark: 'present', rate: 500, removed: true }), rec('2026-12-15', { date: '2026-12-16', removed: true })] });
+  assert.deepEqual(dec(S).map(o => o.date), ['2026-12-01', '2026-12-22', '2026-12-29']);
+  assert.equal(L.findOcc(S, 'b1~s1~2026-12-08'), null);
+  assert.equal(L.centerMonth(S, '2026-12').earned, 0);
+  assert.match(L.icsFile(L.classEvents(S, S.batches, '2026-12-02')), /EXDATE:20261208T160000/);
+});
+test('a one-off class needs no batch', () => {
+  const S = state({ students: [{ id: 'a', name: 'A', batchIds: [] }], sessions: [{ id: 'x', kind: 'extra', title: 'Workshop', place: 'center', subject: 'art', date: '2026-12-09', start: '10:00', end: '11:00', rate: 800, mark: 'present', studentIds: ['a'] }] });
+  assert.equal(dec(S)[0].batch.name, 'Workshop'); assert.equal(L.roster(S, L.findOcc(S, 'x')).length, 1); assert.equal(L.centerMonth(S, '2026-12').earned, 800);
+});
+test('students typed in later still appear on earlier classes', () => {
+  const S = state({ batches: [batch()], students: [{ id: 'a', name: 'A', batchIds: ['b1'], joined: '' }, { id: 'b', name: 'B', batchIds: ['b1'], joined: '2026-12-20' }, { id: 'c', name: 'C', batchIds: ['b1'], joined: '', left: '2026-11-30' }] });
+  const g = L.rosterGroups(S, dec(S)[0]);
+  assert.deepEqual([g.here.map(s => s.id), g.late.map(s => s.id)], [['a'], ['b']]);
+});
+test('batch start can move both ways without losing marked classes', () => {
+  const b = batch(), S = state({ batches: [b], sessions: [rec('2026-12-01', { mark: 'present', rate: 500 })] });
+  b.slots = L.moveStart(b, '2026-11-20'); b.startDate = '2026-11-20';
+  assert.deepEqual(L.occurrences(S, '2026-11-01', '2026-12-08').map(o => o.date), ['2026-11-24', '2026-12-01', '2026-12-08']);
+  b.slots = L.moveStart(b, '2026-12-10'); b.startDate = '2026-12-10';
+  assert.deepEqual(L.occurrences(S, '2026-11-01', '2026-12-31').map(o => o.date), ['2026-12-01', '2026-12-15', '2026-12-22', '2026-12-29']);
+  const two = batch({ slots: [{ id: 's1', day: 2, start: '16:00', end: '17:00', from: '2026-12-01', to: '2026-12-09' }, { id: 's1', day: 2, start: '18:00', end: '19:00', from: '2026-12-10', to: null }] });
+  assert.deepEqual(L.moveStart(two, '2026-11-01').map(v => v.from), ['2026-11-01', '2026-12-10']);
+  assert.deepEqual(L.moveStart(two, '2026-12-20').map(v => v.from), ['2026-12-20']);
+});
+test('merging duplicates keeps attendance and payments', () => {
+  const S = state({ students: [{ id: 'a', name: 'A', batchIds: ['b1'], joined: '2026-12-05', phone: '' }, { id: 'b', name: 'A', batchIds: ['b2'], joined: '2026-12-01', phone: '99', feeStart: '2026-12' }],
+    sessions: [rec('2026-12-01', { attendance: { a: 'a', b: 'p', z: 'a' } })], fees: [{ id: 'a~2026-12', studentId: 'a', month: '2026-12', payments: [{ amount: 1 }] }, { id: 'b~2026-12', studentId: 'b', month: '2026-12', payments: [{ amount: 2 }] }] });
+  const m = L.mergeStudents(S, 'a', 'b');
+  assert.deepEqual([m.student.id, m.student.batchIds, m.student.joined, m.student.phone], ['a', ['b1', 'b2'], '2026-12-01', '99']);
+  assert.deepEqual(m.sessions[0].attendance, { z: 'a', a: 'p' });
+  assert.equal(L.paidOf(m.fees[0]), 3); assert.equal(m.fees[0].id, 'a~2026-12'); assert.deepEqual(m.dropFees, ['b~2026-12']);
+});
+test('class states', () => {
+  const s = o => L.stateOf({ status: 'on', date: '2026-12-08', end: '17:00', ...o }, '2026-12-08', '16:00');
+  assert.deepEqual([s({}), s({ end: '15:00' }), s({ date: '2026-12-01' }), s({ mark: 'present' }), s({ mark: 'absent' }), s({ status: 'cancelled', mark: 'present' })], ['upcoming', 'unmarked', 'unmarked', 'done', 'missed', 'cancelled']);
+});
 test('every theme has a full, readable set of colours', () => {
   const css = readFileSync(new URL('css/style.css', root), 'utf8');
   const lum = h => { h = h.length === 4 ? h.replace(/\w/g, '$&$&') : h; const [r, g, b] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };

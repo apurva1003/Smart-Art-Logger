@@ -17,15 +17,17 @@ const installTip = () => iPhone && !installed ? `<div class="card banner install
 function render() {
   self.applyTheme(L.settingsOf(S).theme);
   const [name = 'today', ...args] = route(), key = VIEWS[name] ? name : 'today', tab = PARENT[key] || key;
+  const at = main.scrollTop;
   main.innerHTML = (key === 'today' ? installTip() : '') + VIEWS[key](...args);
   document.getElementById('nav').innerHTML = `<div class="brand">${icon('yarn')}Sm-Art</div>` + TABS.map(([k, l]) => `<a href="#/${k}" ${k === tab ? 'aria-current="page"' : ''}>${icon(k)}<span>${l}</span></a>`).join('');
+  main.scrollTop = at;
   main.querySelectorAll('img[data-photo]').forEach(i => photo(i.dataset.photo).then(d => { if (d) i.src = d; else i.remove(); }).catch(() => i.remove()));
 }
 function navigate() {
   flush();
   const [name, a, b] = route();
   if (name === 'money' && a) { ui.moneyTab = a; if (b) ui.month = b; else ui.month = L.monthOf(L.today()); }
-  render(); scrollTo(0, 0);
+  render(); main.scrollTop = 0;
 }
 const go = h => { if (location.hash === h) navigate(); else location.hash = h; };
 const done = h => { if (h) go(h); else render(); };
@@ -47,19 +49,32 @@ const menu = (title, items) => { const s = sheet({ title, body: `<div class="car
 const ACT = {
   'batch-new': () => F.batchForm(null, done), batch: d => F.batchForm(d.id, done),
   'student-new': d => F.studentForm(null, d.b, done), student: d => F.studentForm(d.id, null, done),
-  extra: d => F.oneOffForm({ kind: 'extra', batchId: d.id }, done), makeup: d => F.oneOffForm({ kind: 'makeup', forId: d.id, studentId: d.s }, done),
-  move: d => F.moveForm(d.id, done), 'class-cancel': d => F.cancelForm(d.id, done), rate: d => F.rateForm(d.id, done),
+  extra: d => F.oneOffForm({ kind: 'extra', batchId: d.id }, done), 'class-new': () => F.oneOffForm({ kind: 'extra' }, done), 'class-edit': d => F.classForm(d.id, done), pick: d => F.pickForm(d.id, done), merge: d => F.mergeForm(d.id, done), makeup: d => F.oneOffForm({ kind: 'makeup', forId: d.id, studentId: d.s }, done),
+  'class-cancel': d => F.cancelForm(d.id, done), rate: d => F.rateForm(d.id, done),
   'class-restore': d => { F.patchClass(d.id, { cancelled: false, needsMakeup: false, reason: '' }); render(); },
   'class-hold': d => { F.patchClass(d.id, { ignoreHoliday: true }); render(); },
-  'class-delete': async d => { if (await ask('Delete this class?', 'Its plan will be deleted too.', 'Delete')) { remove('sessions', d.id); go('#/calendar'); } },
+  'class-delete': d => F.deleteClass(d.id, how => (how === 'gone' && route()[0] === 'class' ? go('#/calendar') : render())),
+  'class-menu'(d) {
+    const o = L.findOcc(S, d.id), st = L.stateOf(o), open = () => go(`#/class/${encodeURIComponent(o.id)}`);
+    menu(`${esc(o.batch.name)}, ${fmt(o.date)}`, [
+      [st === 'upcoming' || o.status !== 'on' ? 'Open class' : 'Open and mark attendance', 'check', open], ['Edit details', 'edit', () => ACT['class-edit'](d)],
+      ...(o.status === 'on' ? [['Cancel class', 'x', () => ACT['class-cancel'](d)]] : o.status === 'cancelled' ? [['Undo cancel', 'swap', () => ACT['class-restore'](d)]] : [['Hold this class anyway', 'check', () => ACT['class-hold'](d)]]),
+      ['Delete class', 'trash', () => ACT['class-delete'](d)]]);
+  },
+  dismiss(d) {
+    const old = L.settingsOf(S).dismissed || {}, t = L.today(), year = L.addDays(t, -400);
+    const set = x => { put('settings', { ...L.settingsOf(S), dismissed: x }); render(); };
+    set({ ...Object.fromEntries(Object.entries(old).filter(([, on]) => on > year)), ...Object.fromEntries(JSON.parse(d.v).map(k => [k, t])) });
+    toast('Reminder deleted', 'Undo', () => set(old), 8000);
+  },
   mark(d) {
     const o = L.findOcc(S, d.id), v = o.mark === d.v ? null : d.v;
     // The rate is saved with the class, so changing the batch rate later never changes past earnings.
     F.patchClass(d.id, { mark: v, rate: v ? L.rateOf(o) : o.rec.rate ?? null }); render();
     if (v === 'present' && o.batch.place === 'center') toast(`Marked present. ${settingsMoney(L.rateOf(o))} added.`);
   },
-  att(d) { const o = L.findOcc(S, d.id), a = { ...o.rec.attendance }; if (a[d.s] === d.v) delete a[d.s]; else a[d.s] = d.v; F.patchClass(d.id, { attendance: a }); render(); },
-  'all-present'(d) { const o = L.findOcc(S, d.id); F.patchClass(d.id, { attendance: Object.fromEntries(L.roster(S, o).map(s => [s.id, 'p'])) }); render(); },
+  att(d) { const o = L.findOcc(S, d.id); F.markStudents(d.id, { [d.s]: o.rec.attendance?.[d.s] === d.v ? null : d.v }); render(); },
+  'all-present'(d) { F.markStudents(d.id, Object.fromEntries(d.s.split(' ').map(i => [i, 'p']))); render(); },
   'use-next'(d) { const o = L.findOcc(S, d.id); F.patchClass(d.id, { plan: L.previousOcc(S, o).rec.next }); render(); },
   'mat-ready': d => mats(d.id, l => l.map((m, i) => (i == d.v ? { ...m, ready: !m.ready } : m))), 'mat-del': d => mats(d.id, l => l.filter((m, i) => i != d.v)),
   'mat-buy'(d) { const o = L.findOcc(S, d.id), n = o.rec.materials[d.v].name; if (S.shopping.some(i => !i.bought && i.name.toLowerCase() === n.toLowerCase())) return toast(`${n} is already on your shopping list`); put('shopping', { name: n, qty: '', bought: false, forWhat: o.batch.name }); toast(`${n} added to your shopping list`); },
@@ -70,8 +85,8 @@ const ACT = {
   'see-tomorrow': () => { ui.calView = 'day'; ui.calDate = L.addDays(L.today(), 1); go('#/calendar'); },
   'cal-view': d => { ui.calView = d.v; render(); }, 'cal-today': () => { ui.calDate = L.today(); render(); }, 'cal-pick': d => { ui.calDate = d.v; render(); },
   'cal-move'(d) { const n = Number(d.v); ui.calDate = ui.calView === 'day' ? L.addDays(ui.calDate, n) : ui.calView === 'week' ? L.addDays(ui.calDate, 7 * n) : L.dayInMonth(L.addMonths(L.monthOf(ui.calDate), n), Number(ui.calDate.slice(8))); render(); },
-  'cal-add'() { const x = ui.calView === 'week' ? undefined : ui.calDate; menu('Add to calendar', [['Extra class', 'brush', () => F.oneOffForm({ kind: 'extra', date: x }, done)], ['Make-up class', 'swap', () => F.oneOffForm({ kind: 'makeup', date: x }, done)], ['Personal task', 'check', () => F.taskForm(null, x ?? null, done)], ['Holiday', 'holiday', () => F.holidayForm(null, x, done)], ['Weekly batch', 'students', () => F.batchForm(null, done)]]); },
-  people: d => { ui.people = d.v; render(); }, 'money-tab': d => { ui.moneyTab = d.v; render(); }, 'task-tab': d => { ui.taskTab = d.v; render(); }, 'order-tab': d => { ui.orderTab = d.v; render(); },
+  'cal-add'() { const x = ['week', 'list'].includes(ui.calView) ? undefined : ui.calDate; menu('Add to calendar', [['Class', 'brush', () => F.oneOffForm({ kind: 'extra', date: x }, done)], ['Make-up class', 'swap', () => F.oneOffForm({ kind: 'makeup', date: x }, done)], ['Personal task', 'check', () => F.taskForm(null, x ?? null, done)], ['Holiday', 'holiday', () => F.holidayForm(null, x, done)], ['Weekly batch', 'students', () => F.batchForm(null, done)]]); },
+  'cal-filter': d => { ui.calFilter = d.v; render(); }, people: d => { ui.people = d.v; render(); }, 'money-tab': d => { ui.moneyTab = d.v; render(); }, 'task-tab': d => { ui.taskTab = d.v; render(); }, 'order-tab': d => { ui.orderTab = d.v; render(); },
   month: d => { ui.month = L.addMonths(ui.month, Number(d.v)); render(); },
   'ics-batch': d => F.icsClasses([get('batches', d.id)]), 'ics-all': () => F.icsClasses(S.batches.filter(b => !b.ended)), 'ics-fees': F.icsFees,
   theme: d => { put('settings', { ...L.settingsOf(S), theme: d.v }); render(); },
@@ -111,8 +126,12 @@ main.addEventListener('change', async e => {
 
 /* ---------- start ---------- */
 setErrorHandler(() => toast('This change could not be saved on your device. Free up some storage, then reopen the app.', '', null, 10000));
-const editing = () => document.querySelector('dialog[open]') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+const typing = () => /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName);
+const editing = () => document.querySelector('dialog[open]') || typing();
 onOtherTab(async () => { await load(); if (!editing()) render(); });
+// The page itself never scrolls (only #main does). iPhones still push it up for the keyboard; put it back after.
+const settle = () => setTimeout(() => { if (!typing()) scrollTo(0, 0); }, 60);
+addEventListener('focusout', settle); visualViewport?.addEventListener('resize', settle);
 let day = L.today();
 document.addEventListener('visibilitychange', () => { if (document.hidden) return flush(); if (L.today() !== day) { day = L.today(); ui.calDate = day; ui.month = L.monthOf(day); } if (!editing()) render(); });
 addEventListener('hashchange', navigate);

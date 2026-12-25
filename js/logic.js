@@ -46,6 +46,12 @@ function build(S, batch, rec, slot, odate) {
   };
 }
 
+// A one-off class outside any batch keeps its own name, place and subject. The rest of the
+// app sees it as a class of a small stand-in batch.
+const batchOf = (S, r) => r.batchId ? byId(S.batches, r.batchId)
+  : { id: `oneoff-${r.id}`, oneOff: true, name: r.title, place: r.place, subject: r.subject, rate: 0, slots: [] };
+
+// `removed` marks a deleted weekly class: the batch would otherwise create it again.
 export function occurrences(S, from, to) {
   const out = [], recs = new Map(S.sessions.map(r => [r.id, r]));
   for (const b of S.batches) for (const v of b.slots) {
@@ -54,13 +60,13 @@ export function occurrences(S, from, to) {
     d = addDays(d, (v.day - weekday(d) + 7) % 7);
     for (; d <= end; d = addDays(d, 7)) {
       const rec = recs.get(occId(b.id, v.id, d));
-      if (rec?.date && rec.date !== d) continue; // moved: added from its record below
+      if (rec?.removed || (rec?.date && rec.date !== d)) continue; // moved: added from its record below
       out.push(build(S, b, rec, v, d));
     }
   }
   for (const r of S.sessions) {
-    const b = byId(S.batches, r.batchId), date = r.date || r.odate;
-    if (!b || date < from || date > to) continue;
+    const b = batchOf(S, r), date = r.date || r.odate;
+    if (!b || r.removed || date < from || date > to) continue;
     if (r.kind !== 'regular') { out.push(build(S, b, r)); continue; }
     const v = b.slots.find(x => x.id === r.slotId && covers(x, r.odate));
     const isMoved = date !== r.odate;
@@ -71,12 +77,20 @@ export function occurrences(S, from, to) {
 
 export function findOcc(S, id) {
   const rec = byId(S.sessions, id);
-  if (rec && rec.kind !== 'regular') { const b = byId(S.batches, rec.batchId); return b ? build(S, b, rec) : null; }
+  if (rec?.removed) return null;
+  if (rec && rec.kind !== 'regular') { const b = batchOf(S, rec); return b ? build(S, b, rec) : null; }
   const [bid, sid, odate] = id.split('~');
   const b = byId(S.batches, bid);
   if (!b || !odate) return null;
   const v = b.slots.find(x => x.id === sid && covers(x, odate));
   return v || rec?.mark ? build(S, b, rec, v, odate) : null;
+}
+
+// Moves a batch's first day. Class times that began with the batch follow it; times added later
+// keep their own start unless the batch now starts after them.
+export function moveStart(batch, date) {
+  return batch.slots.map(v => ({ ...v, from: v.from === batch.startDate || v.from < date ? date : v.from }))
+    .filter(v => !v.to || v.to >= v.from);
 }
 
 // Returns {slots, moves, dropped}: `moves` keeps future plans when a class changes day,
@@ -114,12 +128,44 @@ export function weeklyClashes(S, slots, batchId, on = today()) {
   return [...new Set(out)];
 }
 
-export const inBatch = (S, batchId, date) => S.students.filter(s =>
-  s.batchIds.includes(batchId) && (!date || (s.joined <= date && (!s.left || s.left >= date))));
+// `joined` may be empty, meaning "from the start". Someone in the batch who joined after the class
+// is still listed (see `late`), so a class held before a student was typed in can be marked.
+export const inBatch = (S, batchId, date) => S.students.filter(s => s.batchIds.includes(batchId) && (!date || !s.left || s.left >= date));
 export function roster(S, occ) {
   const marked = Object.keys(occ.rec.attendance || {}), only = occ.rec.studentIds;
-  const ids = new Set([...(only?.length ? only : inBatch(S, occ.batch.id, occ.date).map(s => s.id)), ...marked]);
+  const ids = new Set([...(only?.length ? only : inBatch(S, occ.batch.id, occ.date).map(s => s.id)), ...(occ.rec.guestIds || []), ...marked]);
   return S.students.filter(s => ids.has(s.id)).sort((a, b) => a.name.localeCompare(b.name));
+}
+// Students split into those here by this date and those whose joining date is later.
+export function rosterGroups(S, occ) {
+  const all = roster(S, occ), picked = new Set([...(occ.rec.studentIds || []), ...(occ.rec.guestIds || []), ...Object.keys(occ.rec.attendance || {})]);
+  const late = all.filter(s => s.joined && s.joined > occ.date && !picked.has(s.id));
+  return { here: all.filter(s => !late.includes(s)), late };
+}
+
+export function stateOf(o, on = today(), now = new Date().toTimeString().slice(0, 5)) {
+  if (o.status !== 'on') return o.status; // cancelled, holiday
+  if (o.mark) return o.mark === 'present' ? 'done' : 'missed';
+  return o.date < on || (o.date === on && o.end <= now) ? 'unmarked' : 'upcoming';
+}
+
+// Joins two entries for the same child. Returns the records to save and the ids to delete.
+export function mergeStudents(S, keepId, dropId) {
+  const keep = byId(S.students, keepId), drop = byId(S.students, dropId);
+  const first = [keep.joined, drop.joined], swap = l => [...new Set(l.map(i => (i === dropId ? keepId : i)))];
+  const student = { ...drop, ...Object.fromEntries(Object.entries(keep).filter(([, v]) => v !== '' && v != null)),
+    batchIds: [...new Set([...keep.batchIds, ...drop.batchIds])], joined: first.every(Boolean) ? minS(...first) : '', left: keep.left && drop.left ? maxS(keep.left, drop.left) : null };
+  if (keep.feeStart && drop.feeStart) student.feeStart = minS(keep.feeStart, drop.feeStart);
+  const sessions = S.sessions.filter(r => r.attendance?.[dropId] || r.studentIds?.includes(dropId) || r.guestIds?.includes(dropId)).map(r => {
+    const n = { ...r };
+    if (r.studentIds) n.studentIds = swap(r.studentIds);
+    if (r.guestIds) n.guestIds = swap(r.guestIds);
+    if (r.attendance?.[dropId]) { const { [dropId]: a, ...rest } = r.attendance; n.attendance = { ...rest, [keepId]: rest[keepId] === 'p' || a === 'p' ? 'p' : 'a' }; }
+    return n;
+  });
+  const old = S.fees.filter(f => f.studentId === dropId);
+  const fees = old.map(f => { const id = feeId(keepId, f.month), k = byId(S.fees, id); return { ...f, id, studentId: keepId, amount: k?.amount ?? f.amount, payments: [...(k?.payments || []), ...(f.payments || [])] }; });
+  return { student, sessions, fees, dropFees: old.map(f => f.id) };
 }
 export const unmarked = (S, on = today(), back = 30) =>
   occurrences(S, addDays(on, -back), addDays(on, -1)).filter(o => o.status === 'on' && !o.mark);
