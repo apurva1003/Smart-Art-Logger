@@ -48,6 +48,7 @@ const mats = (id, f) => { const o = L.findOcc(S, id); F.patchClass(id, { materia
 const menu = (title, items) => { const s = sheet({ title, body: `<div class="cards">${items.map(([l, ic], i) => `<button type="button" class="card tap" data-i="${i}"><span class="thumb">${icon(ic)}</span><strong>${l}</strong></button>`).join('')}</div>` }); s.form.addEventListener('click', e => { const x = e.target.closest('[data-i]'); if (x) { s.close(); items[x.dataset.i][2](); } }); };
 const ACT = {
   'batch-new': () => F.batchForm(null, done), batch: d => F.batchForm(d.id, done),
+  'batch-delete': d => F.deleteBatch(d.id, done),
   'student-new': d => F.studentForm(null, d.b, done), student: d => F.studentForm(d.id, null, done),
   'batch-students': d => F.batchStudentsForm(d.b, done), place: d => F.placeForm(d.id, done), 'place-new': () => F.placeForm(null, done), subject: d => F.subjectForm(d.id, done), 'subject-new': () => F.subjectForm(null, done),
   extra: d => F.oneOffForm({ kind: 'extra', batchId: d.id }, done), 'class-new': () => F.oneOffForm({ kind: 'extra' }, done), 'class-edit': d => F.classForm(d.id, done), pick: d => F.pickForm(d.id, done), merge: d => F.mergeForm(d.id, done), makeup: d => F.oneOffForm({ kind: 'makeup', forId: d.id, studentId: d.s }, done),
@@ -112,6 +113,7 @@ main.addEventListener('submit', e => {
 });
 main.addEventListener('change', async e => {
   const el = e.target, k = el.dataset.setting;
+  if ('month' in el.dataset) { ui.month = el.value; render(); main.querySelector('[data-month]').focus({ preventScroll: true }); return; }
   if (k) {
     if (el.type === 'number' && (el.value === '' || !el.checkValidity())) { el.value = L.settingsOf(S)[k]; return toast('Please enter a number in range.'); }
     put('settings', { ...L.settingsOf(S), [k]: el.type === 'number' ? Math.round(Number(el.value)) : el.value.trim() }); toast('Saved');

@@ -45,7 +45,7 @@ function orderCard(o) {
     <span class="grow"><strong>${esc(o.item)}</strong><span class="meta">${esc(o.customer)}${o.due ? ` · <span class="${late ? 'late' : ''}">${late ? 'Was due' : 'Due'} ${near(o.due)}</span>` : ''}</span>
     <span class="tags">${tag(STATUS[o.status], o.status === 'delivered' ? 'ok' : o.status === 'ready' ? 'place home' : '')}${o.price ? (due ? tag(`${money(due)} to collect`, 'warn') : o.status !== 'cancelled' ? tag('Paid', 'ok') : '') : ''}</span></span></button>`;
 }
-const monthNav = (m = ui.month) => `<div class="nav-row"><button type="button" class="round" data-act="month" data-v="-1" aria-label="Previous month">${icon('left')}</button><strong>${fmtMonth(m)}</strong><button type="button" class="round" data-act="month" data-v="1" aria-label="Next month">${icon('right')}</button></div>`;
+const monthNav = (m = ui.month) => `<div class="nav-row"><button type="button" class="round" data-act="month" data-v="-1" aria-label="Previous month">${icon('left')}</button><select class="month-pick" data-month aria-label="Choose a month">${L.monthsWithData(S, m).map(x => `<option value="${x}" ${x === m ? 'selected' : ''}>${fmtMonth(x)}</option>`).join('')}</select><button type="button" class="round" data-act="month" data-v="1" aria-label="Next month">${icon('right')}</button></div>`;
 
 /* ---------- today ---------- */
 // Each reminder has keys; deleting it stores them, so the same reminder does not return.
@@ -58,9 +58,9 @@ function attention() {
   if (rest.length) add(rest.map(kU), 'check', `${rest.length} more ${rest.length === 1 ? 'class' : 'classes'} to mark`, 'From the last 30 days', '#/unmarked');
   const kM = o => `makeup~${o.id}`;
   left(L.makeupsNeeded(S), kM).forEach(o => add([kM(o)], 'swap', 'Arrange a make-up class', `${esc(o.batch.name)}, cancelled on ${fmt(o.date)}`, link('class', o.id)));
-  const kF = f => `fee~${f.student.id}~${f.month}~${f.status === 'overdue' ? 'late' : 'due'}`, fees = left(L.feesPending(S), kF), late = fees.filter(f => f.status === 'overdue'), sum = l => l.reduce((a, f) => a + f.due, 0);
+  const kF = f => `fee~${f.student.id}~${f.month}~${f.status === 'overdue' ? 'late' : 'due'}`, fees = left(L.feesPending(S), kF), late = fees.filter(f => f.status === 'overdue'), open = fees.filter(f => f.status === 'due'), sum = l => l.reduce((a, f) => a + f.due, 0);
   if (late.length) add(late.map(kF), 'money', `${plural(late.length, 'fee')} overdue`, `${money(sum(late))} to collect`, '#/pending');
-  else if (fees.length) add(fees.map(kF), 'money', `${plural(fees.length, 'fee')} to collect`, `${money(sum(fees))}, due by ${fmt(fees[0].dueDate)}`, '#/pending');
+  if (open.length) add(open.map(kF), 'money', `${plural(open.length, 'fee')} to be paid`, `${money(sum(open))} for ${fmtMonth(open[0].month)}`, '#/pending');
   const kC = c => `pay~${L.payId(c.month, c.place.id)}`;
   left(L.payPending(S), kC).forEach(c => add([kC(c)], 'money', `${esc(c.place.name)} pay for ${fmtMonth(c.month)}`, `${money(c.due)} not received yet`, `#/money/center/${c.month}`));
   const kO = o => `order~${o.id}~${o.due}`;
@@ -184,7 +184,7 @@ export function batchView(id) {
   const past = L.occurrences(S, L.addDays(t, -120), L.addDays(t, -1)).filter(o => o.batch.id === id && (o.mark || o.rec.log)).reverse().slice(0, 10);
   const st = L.inBatch(S, id).filter(s => !s.left).sort((a, c) => a.name.localeCompare(c.name));
   return `${back('#/students', 'Students')}<header class="class-head ${tone(b.place)}"><h1>${esc(b.name)}</h1><p>${b.ended ? `Ended ${fmt(b.ended)}` : slotText(b)}</p><div class="tags">${placeTag(b.place)}${tag(esc(L.subjectOf(S, b.subject).name))}${L.perClass(S, b.place) ? tag(`${money(b.rate)} per session`) : ''}</div>${b.notes ? `<p class="pre">${esc(b.notes)}</p>` : ''}
-    <div class="btns">${btn('batch', 'Edit', { id, ic: 'edit' })}${b.ended ? '' : btn('extra', 'Extra class', { id, ic: 'plus' }) + btn('ics-batch', 'Add to iPhone Calendar', { id, ic: 'bell' })}</div></header>
+    <div class="btns">${btn('batch', 'Edit', { id, ic: 'edit' })}${b.ended ? '' : btn('extra', 'Extra class', { id, ic: 'plus' }) + btn('ics-batch', 'Add to iPhone Calendar', { id, ic: 'bell' })}${btn('batch-delete', 'Delete', { id, ic: 'trash' })}</div></header>
   <div class="cols"><div>${section('Students', st.length ? `<div class="cards">${st.map(s => `<a class="card tap" href="${link('student', s.id)}"><span class="avatar">${esc([...s.name][0]?.toUpperCase())}</span><span class="grow"><strong>${esc(s.name)}</strong><span class="meta">${esc([s.age && `Age ${s.age}`, s.level].filter(Boolean).join(', '))}</span>${!b.ended && !L.perClass(S, b.place) && !L.feeRate(s, L.monthOf(t)) ? `<span class="tags">${tag('No monthly fee set', 'warn')}</span>` : ''}</span>${icon('right', 'faint')}</a>`).join('')}</div>` : '<p class="soft">No students yet.</p>', b.ended ? '' : btn('batch-students', 'Add', { cls: 'small', ic: 'plus', data: `data-b="${esc(id)}"` }))}</div>
   <div>${section('Next classes', next.length ? dated(next) : '<p class="soft">No upcoming classes.</p>')}
   ${past.length ? section('Class log', `<div class="log">${past.map(o => `<a href="${link('class', o.id)}"><strong>${fmt(o.date)}</strong><span>${o.mark === 'absent' ? 'Absent' : esc(o.rec.log || o.rec.plan || 'No notes')}</span></a>`).join('')}</div>`) : ''}</div></div>`;
@@ -204,7 +204,7 @@ export function studentView(id) {
 }
 
 /* ---------- money ---------- */
-const FEE = { paid: ['Paid', 'ok'], overdue: ['Overdue', 'bad'], part: ['Part paid', 'warn'], due: ['Due', 'warn'] };
+const FEE = { paid: ['Paid', 'ok'], overdue: ['Overdue', 'bad'], due: ['To be paid', 'warn'] };
 const feeCard = (f, byMonth) => `<button type="button" class="card tap" data-act="fee" data-id="${esc(f.student.id)}" data-v="${f.month}"><span class="grow"><strong>${byMonth === true ? fmtMonth(f.month) : esc(f.student.name)}</strong><span class="meta">${byMonth === 'both' ? fmtMonth(f.month) + ' · ' : ''}${f.due && f.paid ? `${money(f.paid)} of ${money(f.amount)} received` : money(f.amount)}</span></span>${tag(...FEE[f.status])}</button>`;
 export const pendingView = () => { const l = L.feesPending(S); return back('#/money', 'Money') + head('Fees to collect', '', money(l.reduce((a, f) => a + f.due, 0))) + (l.length ? `<div class="cards">${l.map(f => feeCard(f, 'both')).join('')}</div>` : empty('money', 'All fees are in', 'Nobody owes a fee right now.')); };
 const stat = (l, v, s = '') => `<div class="stat"><span>${l}</span><strong>${v}</strong>${s ? `<small>${s}</small>` : ''}</div>`;
@@ -227,7 +227,7 @@ export function moneyView() {
       ${due.length ? section('To collect', `<div class="cards">${due.map(orderCard).join('')}</div>`) : ''}${pays.length || due.length ? '' : empty('box', 'No order payments this month', 'Advances and payments you record on orders appear here.')}`;
   } else {
     const s = L.summary(S, m), line = (l, v) => `<div class="line"><span>${l}</span><strong>${v}</strong></div>`;
-    body = `<div class="cols"><div>${section('Money', `<div class="card"><p class="card-label">Received this month</p><p class="big-num">${money(s.received)}</p>${line('Student fees', money(s.inFees))}${s.places.filter(x => x.pay.place.pay === 'session' || x.pay.paid).length ? line('Paid per class', money(s.inCenter)) : ''}${line('Orders', money(s.inOrders))}${line('Spent on materials', money(s.spent))}</div>
+    body = `<div class="cols"><div>${section('Money', `<div class="card"><p class="card-label">Received in ${fmtMonth(m)}</p><p class="big-num">${money(s.received)}</p>${line('Student fees', money(s.inFees))}${s.places.filter(x => x.pay.place.pay === 'session' || x.pay.paid).length ? line('Paid per class', money(s.inCenter)) : ''}${line('Orders', money(s.inOrders))}${line('Spent on materials', money(s.spent))}</div>
       <div class="card">${s.places.filter(x => x.place.pay === 'session').map(x => line(`Earned at ${esc(x.place.name)}`, money(x.pay.earned)) + line(`${esc(x.place.name)} pay pending`, money(x.pay.due))).join('')}${line('Student fees to collect', money(s.feesDue))}</div>`)}</div>
       <div>${section('Teaching', `<div class="card">${s.places.map(x => line(`${esc(x.place.name)}: classes taken`, x.taken) + (x.pay.missed.length ? line(`${esc(x.place.name)}: not taken`, x.pay.missed.length) : '')).join('')}${line('Cancelled classes', s.cancelled)}${line('Make-up classes', s.makeups)}${line('Student attendance', s.rate == null ? 'Not marked' : s.rate + '%')}</div>`)}
       ${section('Your own work', `<div class="card">${line('Tasks done', s.tasksDone)}${line('Orders delivered', s.ordersDelivered)}</div>`)}</div></div>`;
@@ -275,5 +275,5 @@ export function settingsView() {
     <div class="btns">${btn('backup', 'Save backup', { cls: 'primary', ic: 'save' })}<label class="btn">Restore from file<input type="file" accept=".json,application/json" data-restore class="hide"></label></div><p class="meta">Restoring replaces everything on this device. Use it to move your data to a laptop or a new phone.</p></div>`)}
     ${section('iPhone Calendar alerts', `<div class="card"><p>Add your classes to the iPhone Calendar to get alerts even when this app is closed. If you change a class later, change it there too.</p>${f('Alert me before class (minutes)', 'alertMins', 'number', '', 'min="0" max="1440" inputmode="numeric"')}${btn('ics-all', 'Add all classes', { ic: 'bell' })}${btn('ics-fees', 'Add monthly fee reminder', { ic: 'bell' })}</div>`)}</div>
     <div>${section('Colour theme', `<div class="card themes" role="group" aria-label="Colour theme">${L.THEMES.map(([k, l]) => `<button type="button" class="theme" data-theme="${k}" data-act="theme" data-v="${k}" aria-pressed="${s.theme === k}"><span class="swatch"><i></i><i></i><i></i></span><span class="name">${l}${icon('check')}</span></button>`).join('')}</div>`)}
-    ${section('About you', `<div class="card">${f('Your name', 'name', 'text', '', 'maxlength="40"')}${f('Currency symbol', 'currency', 'text', '', 'maxlength="4"')}${f('Student fees are due by day', 'feeDueDay', 'number', 'Unpaid fees show as overdue after this day of the month.', 'min="1" max="31" inputmode="numeric"')}</div>`)}</div></div>`;
+    ${section('About you', `<div class="card">${f('Your name', 'name', 'text', '', 'maxlength="40"')}${f('Currency symbol', 'currency', 'text', '', 'maxlength="4"')}${f('Day to collect student fees', 'feeDueDay', 'number', 'Used for the monthly iPhone Calendar reminder. Unpaid fees show as overdue once the month is over.', 'min="1" max="31" inputmode="numeric"')}</div>`)}</div></div>`;
 }

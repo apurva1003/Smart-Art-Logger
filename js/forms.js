@@ -157,14 +157,21 @@ export function batchForm(id, done) {
           put('batches', { ...b, slots, ended: L.today() }); done(); toast('Batch ended');
           return;
         }
-        if (kept) { toast('This batch has past classes, so it is kept for your records.'); return false; }
-        if (!await ask('Delete this batch?', 'This cannot be undone.', 'Delete')) return false;
-        S.sessions.filter(r => r.batchId === b.id).forEach(r => remove('sessions', r.id));
-        S.students.filter(s => s.batchIds.includes(b.id)).forEach(s => put('students', { ...s, batchIds: s.batchIds.filter(x => x !== b.id) }));
-        remove('batches', b.id); done('#/students');
+        return deleteBatch(b.id, done);
       },
     },
   });
+}
+
+// Deletes a batch with all its classes, past ones included. Students and payments are not the batch's, so they stay.
+export async function deleteBatch(id, done) {
+  const b = get('batches', id), own = S.sessions.filter(r => r.batchId === id), members = S.students.filter(s => s.batchIds.includes(id));
+  const marked = own.filter(r => r.mark && !r.removed), earned = marked.map(r => L.findOcc(S, r.id)).filter(o => o && o.status === 'on' && o.mark === 'present' && L.perClass(S, o.batch.place)).reduce((a, o) => a + L.rateOf(o), 0);
+  const text = `${marked.length ? `This also deletes ${plural(marked.length, 'marked class', 'marked classes')} with attendance and notes${earned ? `, and removes ${money(earned)} of earnings from your totals` : ''}.` : 'Its classes, plans and notes will be deleted too.'} Students and payments you have recorded stay.${b.ended ? '' : ' To keep the past classes, use Edit, then End batch instead.'}`;
+  if (!await ask(`Delete ${esc(b.name)}?`, text, 'Delete everything')) return false;
+  own.forEach(r => remove('sessions', r.id)); remove('batches', id); members.forEach(s => setMember(s.id, id, false));
+  done('#/students');
+  toast('Batch deleted', 'Undo', () => { put('batches', b); own.forEach(r => put('sessions', r)); members.forEach(s => put('students', s)); done(); }, 10000);
 }
 
 /* ---------- students ---------- */

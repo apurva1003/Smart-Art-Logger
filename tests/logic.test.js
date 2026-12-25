@@ -152,6 +152,17 @@ test('one class can be at another location than its batch', () => {
 test('setting a fee again cancels a planned stop', () => {
   assert.deepEqual(L.setFee({ feeHistory: [{ from: '2026-10', amount: 1000 }, { from: '2027-01', amount: 0 }] }, 1000, '2026-12'), [{ from: '2026-10', amount: 1000 }]);
 });
+test('fees turn overdue only after their month ends', () => {
+  const st = { id: 'a', name: 'A', batchIds: [], feeStart: '2026-12', feeHistory: [{ from: '2026-12', amount: 1000 }] };
+  const S = state({ students: [st], fees: [{ id: 'a~2026-12', payments: [{ amount: 400, date: '2026-12-04' }] }] });
+  assert.equal(L.feeFor(S, st, '2026-12', '2026-12-31').status, 'due');
+  assert.equal(L.feeFor(S, st, '2026-12', '2027-01-01').status, 'overdue');
+  assert.equal(L.feeFor(S, st, '2027-01', '2027-01-01').status, 'due');
+});
+test('month list runs from the first record to next month', () => {
+  assert.deepEqual(L.monthsWithData(state({ batches: [batch({ startDate: '2026-10-05' })] }), '2026-12', '2026-12-22'), ['2027-01', '2026-12', '2026-11', '2026-10']);
+  assert.equal(L.monthsWithData(state({}), '2027-05', '2026-12-22')[0], '2027-05');
+});
 test('every theme has a full, readable set of colours', () => {
   const css = readFileSync(new URL('css/style.css', root), 'utf8');
   const lum = h => { h = h.length === 4 ? h.replace(/\w/g, '$&$&') : h; const [r, g, b] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };

@@ -209,9 +209,8 @@ export function feeFor(S, st, month, on = today()) {
   const active = st.feeStart && month >= st.feeStart && (!st.left || month <= monthOf(st.left));
   const amount = rec?.amount != null ? Number(rec.amount) : active ? feeRate(st, month) : 0;
   const paid = paidOf(rec), due = Math.max(0, amount - paid);
-  const dueDate = dayInMonth(month, settingsOf(S).feeDueDay);
-  return { student: st, month, rec, amount, paid, due, dueDate,
-    status: !amount && !paid ? 'none' : !due ? 'paid' : on > dueDate ? 'overdue' : paid ? 'part' : 'due' };
+  return { student: st, month, rec, amount, paid, due,
+    status: !amount && !paid ? 'none' : !due ? 'paid' : on > monthEnd(month) ? 'overdue' : 'due' }; // overdue only once the month is over
 }
 export const feesIn = (S, month, on) => S.students.map(s => feeFor(S, s, month, on)).filter(f => f.status !== 'none')
   .sort((a, b) => (b.due > 0) - (a.due > 0) || a.student.name.localeCompare(b.student.name));
@@ -238,6 +237,14 @@ export function payPlaces(S, month) {
 export function payPending(S, on = today()) { // finished months only, last 12
   const out = [];
   for (let i = 12; i > 0; i--) out.push(...payPlaces(S, addMonths(monthOf(on), -i)).filter(c => c.due));
+  return out;
+}
+// Months to choose from, newest first: from the first record to next month.
+export function monthsWithData(S, shown, on = today()) {
+  const now = monthOf(on), pays = [...S.fees, ...S.centerpay, ...S.orders].flatMap(r => (r.payments || []).map(p => p.date));
+  const all = [...S.batches.map(b => b.startDate), ...S.sessions.map(r => r.date || r.odate), ...S.students.map(s => s.feeStart), ...pays, ...S.tasks.map(t => t.doneOn), ...S.shopping.map(i => i.boughtOn), shown, now].filter(Boolean).map(monthOf).sort();
+  const out = [];
+  for (let m = maxS(addMonths(now, 1), shown || now); m >= maxS(all[0], '2000-01'); m = addMonths(m, -1)) out.push(m);
   return out;
 }
 export const orderDue = o => (o.status === 'cancelled' ? 0 : Math.max(0, (Number(o.price) || 0) - paidOf(o)));
