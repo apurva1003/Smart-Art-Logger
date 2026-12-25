@@ -1,5 +1,5 @@
 // Shared screen helpers: escaping, formatting, icons, sheets, toasts.
-import { toDate, settingsOf, today, addDays } from './logic.js';
+import { toDate, settingsOf, today, addDays, placeOf, subjectOf, listOf } from './logic.js';
 import { S } from './db.js';
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -12,7 +12,11 @@ export const span = o => `${time(o.start)} – ${time(o.end)}`;
 export const money = n => esc(settingsOf(S).currency) + (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
 export const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 export const DAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-export const PLACE = { center: 'Art center', home: 'Home tuition' };
+export const placeName = id => esc(placeOf(S, id).name);
+export const tone = id => `place ${esc(placeOf(S, id).tone)}`; // colour classes for a location
+// Choices for forms. `cur` stays available even if it was deleted from the list.
+export const options = (key, cur) => { const all = settingsOf(S)[key]; return all.filter(x => !x.gone || x.id === cur).map(x => [x.id, `${key === 'subjects' ? icon(x.icon) : ''}${esc(x.name)}`]); };
+export const firstOf = key => listOf(S, key)[0].id;
 
 const P = {
   today: '<path d="M4 11.5 12 4l8 7.5V20h-5.5v-5h-5v5H4z"/>',
@@ -27,13 +31,15 @@ const P = {
   bag: '<path d="M5.5 8h13l1 12h-15zM8.5 8V7a3.5 3.5 0 0 1 7 0v1"/>', box: '<path d="m12 3.5 8 4v9l-8 4-8-4v-9zM4 7.5l8 4 8-4M12 11.5v9"/>',
   bell: '<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/>', save: '<path d="M12 4v10.5M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/>',
   dots: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.4"/>', trash: '<path d="M5 7h14M10 7V4.5h4V7M7 7l.8 12.5h8.4L17 7M10.5 11v4.5M13.5 11v4.5"/>',
+  cut: '<circle cx="7" cy="17.5" r="2.5"/><circle cx="17" cy="17.5" r="2.5"/><path d="M8.5 15.5 16.5 4M15.5 15.5 7.5 4"/>', star: '<path d="m12 4 2.4 5 5.6.7-4.1 3.8 1.1 5.5-5-2.7-5 2.7 1.1-5.5L4 9.7 9.6 9z"/>', pin: '<path d="M12 20.5c4-4.3 6.5-7.3 6.5-10.5a6.5 6.5 0 0 0-13 0c0 3.2 2.5 6.2 6.5 10.5z"/><circle cx="12" cy="10" r="2.3"/>',
   gear: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
   edit: '<path d="M5 19l.8-4L16 4.8 19.2 8 9 18.2z"/>', holiday: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/>',
   swap: '<path d="M4 9h14l-4-4M20 15H6l4 4"/>', phone: '<path d="M6 4h3.5l1.5 4-2 1.5a11 11 0 0 0 5.5 5.5l1.5-2 4 1.5V18a2 2 0 0 1-2 2A14.5 14.5 0 0 1 4 6a2 2 0 0 1 2-2z"/>',
   chart: '<path d="M5 20v-7M12 20V5M19 20v-10"/>', share: '<path d="M12 15V4M8 7.5 12 3.5l4 4M7 11H5v9h14v-9h-2"/>',
 };
-export const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
-export const craft = s => icon(s === 'crochet' ? 'yarn' : 'brush');
+export const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
+export const craft = id => icon(subjectOf(S, id).icon);
+export const SUBJECT_ICONS = [['brush', 'Brush'], ['yarn', 'Yarn'], ['edit', 'Pencil'], ['cut', 'Scissors'], ['star', 'Star']];
 
 export const empty = (ic, title, text, btn = '') => `<div class="empty">${icon(ic)}<h3>${title}</h3><p>${text}</p>${btn}</div>`;
 export const btn = (act, label, { cls = '', id = '', ic = '', data = '' } = {}) =>
@@ -57,7 +63,7 @@ export function field(label, name, value = '', o = {}) {
 }
 export const row = (...f) => `<div class="row">${f.join('')}</div>`;
 export const choice = (label, name, value, opts) => `<fieldset class="field"><legend>${label}</legend><div class="chips">${opts.map(([v, l]) =>
-  `<label class="chip"><input type="radio" name="${name}" value="${v}" ${v === value ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>`;
+  `<label class="chip"><input type="radio" name="${name}" value="${esc(v)}" ${v === value ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></fieldset>`;
 export const checks = (label, name, values, opts) => `<fieldset class="field"><legend>${label}</legend><div class="chips">${opts.map(([v, l]) =>
   `<label class="chip"><input type="checkbox" name="${name}" value="${esc(v)}" ${values.includes(v) ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</div></fieldset>`;
 export const toggle = (label, name, on) => `<label class="toggle"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}><span>${label}</span></label>`;
@@ -106,6 +112,7 @@ export function toast(text, action, run, ms = 4500) {
   const t = document.getElementById('toast');
   ([...document.querySelectorAll('dialog[open]')].pop() || document.body).append(t); // stay above an open sheet
   t.innerHTML = `<span>${esc(text)}</span>${action ? `<button type="button">${esc(action)}</button>` : ''}`;
+  t.onclick = () => { t.className = ''; }; // tap to dismiss
   if (action) t.querySelector('button').onclick = () => { t.className = ''; run(); };
   t.className = 'show'; clearTimeout(timer); if (ms) timer = setTimeout(() => { t.className = ''; }, ms);
 }

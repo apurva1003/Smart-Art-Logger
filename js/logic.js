@@ -21,6 +21,17 @@ const minS = (a, b) => (a < b ? a : b);
 const sum = (list, f) => list.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 const byId = (list, id) => list.find(x => x.id === id);
 
+/* ---------- locations and subjects ----------
+   Both lists live in settings. A deleted one is only marked `gone`, so older classes keep its
+   name and pay. `pay` is 'session' (she is paid for each class) or 'monthly' (student fees). */
+export const DEFAULT_PLACES = [{ id: 'center', name: 'Art center', pay: 'session', tone: 'center' }, { id: 'home', name: 'Home tuition', pay: 'monthly', tone: 'home' }];
+export const DEFAULT_SUBJECTS = [{ id: 'art', name: 'Art', icon: 'brush' }, { id: 'crochet', name: 'Crochet', icon: 'yarn' }, { id: 'both', name: 'Art and crochet', icon: 'brush' }];
+export const TONES = ['center', 'home', 'amber', 'slate', 'teal'];
+export const listOf = (S, key) => settingsOf(S)[key].filter(x => !x.gone);
+export const placeOf = (S, id) => byId(settingsOf(S).places, id) || { id, name: 'Other place', pay: 'monthly', tone: 'slate' };
+export const subjectOf = (S, id) => byId(settingsOf(S).subjects, id) || { id, name: 'Class', icon: 'brush' };
+export const perClass = (S, placeId) => placeOf(S, placeId).pay === 'session';
+
 /* ---------- schedule ----------
    A batch has weekly slots: {id, day, start, end, from, to}. Changing a time ends the
    old version and starts a new one with the same id, so past classes never change.
@@ -35,6 +46,8 @@ export function holidayOn(S, date, place) {
 }
 
 function build(S, batch, rec, slot, odate) {
+  // One class can be held somewhere else than the rest of its batch.
+  if (rec?.place && rec.place !== batch.place) batch = { ...batch, place: rec.place };
   const kind = rec?.kind || 'regular';
   const date = rec?.date || odate;
   const moved = kind === 'regular' && !!rec?.date && (rec.date !== odate || (!!rec.start && !!slot && rec.start !== slot.start));
@@ -186,7 +199,7 @@ export function feeRate(st, month) {
   return Number((h.filter(x => x.from <= month).pop() || h[0]).amount) || 0;
 }
 export function setFee(st, amount, month) {
-  const h = (st.feeHistory || []).filter(x => x.from !== month);
+  const h = (st.feeHistory || []).filter(x => x.from < month); // also clears a planned stop
   if (feeRate({ feeHistory: h }, month) === amount && h.length) return h;
   return [...h, { from: month, amount }];
 }
@@ -209,16 +222,22 @@ export function feesPending(S, on = today()) {
   }
   return out.sort((a, b) => a.month.localeCompare(b.month));
 }
-export function centerMonth(S, month) {
-  const all = occurrences(S, `${month}-01`, monthEnd(month)).filter(o => o.batch.place === 'center');
-  const attended = all.filter(o => o.mark === 'present' && o.status === 'on');
-  const rec = byId(S.centerpay, month);
-  const earned = sum(attended, rateOf), paid = paidOf(rec);
-  return { month, attended, missed: all.filter(o => o.mark === 'absent' && o.status === 'on'), rec, earned, paid, due: Math.max(0, earned - paid) };
+// Pay for each class at one location in one month.
+export const payId = (month, placeId) => (placeId === 'center' ? month : `${month}~${placeId}`);
+export function placeMonth(S, month, placeId, occs = occurrences(S, `${month}-01`, monthEnd(month))) {
+  const all = occs.filter(o => o.batch.place === placeId && o.status === 'on'), attended = all.filter(o => o.mark === 'present');
+  const rec = byId(S.centerpay, payId(month, placeId));
+  const earned = perClass(S, placeId) ? sum(attended, rateOf) : 0, paid = paidOf(rec);
+  return { month, place: placeOf(S, placeId), attended, missed: all.filter(o => o.mark === 'absent'), rec, earned, paid, due: Math.max(0, earned - paid) };
 }
-export function centerPending(S, on = today()) { // finished months only, last 12
+// Locations to show for a month: the ones in use, and deleted ones that still have something to show.
+export function payPlaces(S, month) {
+  const occs = occurrences(S, `${month}-01`, monthEnd(month));
+  return settingsOf(S).places.filter(p => p.pay === 'session').map(p => placeMonth(S, month, p.id, occs)).filter(c => !c.place.gone || c.earned || c.paid || c.missed.length);
+}
+export function payPending(S, on = today()) { // finished months only, last 12
   const out = [];
-  for (let i = 12; i > 0; i--) { const c = centerMonth(S, addMonths(monthOf(on), -i)); if (c.due) out.push(c); }
+  for (let i = 12; i > 0; i--) out.push(...payPlaces(S, addMonths(monthOf(on), -i)).filter(c => c.due));
   return out;
 }
 export const orderDue = o => (o.status === 'cancelled' ? 0 : Math.max(0, (Number(o.price) || 0) - paidOf(o)));
@@ -230,14 +249,14 @@ export function summary(S, month) {
   let present = 0, absent = 0;
   for (const o of taken) for (const v of Object.values(o.rec.attendance || {})) v === 'p' ? present++ : absent++;
   const paidIn = list => sum(list.flatMap(r => r.payments || []).filter(p => monthOf(p.date) === month), p => p.amount);
-  const center = centerMonth(S, month), fees = feesIn(S, month);
+  const fees = feesIn(S, month);
   const inFees = paidIn(S.fees), inCenter = paidIn(S.centerpay), inOrders = paidIn(S.orders);
   const spent = sum(S.shopping.filter(i => i.bought && i.boughtOn && monthOf(i.boughtOn) === month), i => i.cost);
   return {
-    month, center, inFees, inCenter, inOrders, received: inFees + inCenter + inOrders, spent,
+    month, inFees, inCenter, inOrders, received: inFees + inCenter + inOrders, spent,
     feesDue: sum(fees, f => f.due),
-    centerClasses: taken.filter(o => o.batch.place === 'center').length,
-    homeClasses: taken.filter(o => o.batch.place === 'home').length,
+    places: settingsOf(S).places.map(p => ({ place: p, taken: taken.filter(o => o.batch.place === p.id).length, pay: placeMonth(S, month, p.id, occs) }))
+      .filter(x => !x.place.gone || x.taken || x.pay.paid || x.pay.missed.length),
     cancelled: occs.filter(o => o.status === 'cancelled').length,
     makeups: taken.filter(o => o.kind === 'makeup').length,
     present, absent, rate: present + absent ? Math.round((present / (present + absent)) * 100) : null,
@@ -257,7 +276,7 @@ export function nextRepeat(task, on = today()) {
   return d;
 }
 export const THEMES = [['terracotta', 'Terracotta'], ['rose', 'Rose'], ['lavender', 'Lavender'], ['ocean', 'Ocean'], ['garden', 'Garden'], ['night', 'Night']];
-export const DEFAULTS = { theme: 'terracotta', id: 'main', name: '', currency: '₹', feeDueDay: 5, alertMins: 30 };
+export const DEFAULTS = { places: DEFAULT_PLACES, subjects: DEFAULT_SUBJECTS, theme: 'terracotta', id: 'main', name: '', currency: '₹', feeDueDay: 5, alertMins: 30 };
 export const settingsOf = S => ({ ...DEFAULTS, ...(byId(S.settings, 'main') || {}) });
 
 /* ---------- calendar (.ics) files ---------- */
@@ -288,7 +307,7 @@ export function icsFile(events) {
 export function classEvents(S, batches, on = today()) {
   const alerts = [settingsOf(S).alertMins], out = [], horizon = addDays(on, 365);
   for (const b of batches) {
-    const title = `${b.name} (${b.place === 'center' ? 'Art center' : 'Home tuition'})`;
+    const title = `${b.name} (${placeOf(S, b.place).name})`;
     const mine = occurrences({ ...S, batches: [b] }, on, horizon);
     for (const v of currentSlots(b, on)) {
       let d = maxS(on, v.from); d = addDays(d, (v.day - weekday(d) + 7) % 7);

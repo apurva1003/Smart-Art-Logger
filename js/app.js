@@ -7,8 +7,8 @@ import * as F from './forms.js';
 
 const { ui } = V, main = document.getElementById('main');
 const TABS = [['today', 'Today'], ['calendar', 'Calendar'], ['students', 'Students'], ['money', 'Money'], ['more', 'More']];
-const PARENT = { class: 'calendar', batch: 'students', student: 'students', pending: 'money', unmarked: 'today', tasks: 'more', orders: 'more', shopping: 'more', holidays: 'more', settings: 'more' };
-const VIEWS = { today: V.todayView, calendar: V.calendarView, students: V.studentsView, money: V.moneyView, more: V.moreView, class: V.classView, batch: V.batchView, student: V.studentView, pending: V.pendingView, unmarked: V.unmarkedView, tasks: V.tasksView, orders: V.ordersView, shopping: V.shoppingView, holidays: V.holidaysView, settings: V.settingsView };
+const PARENT = { class: 'calendar', batch: 'students', student: 'students', pending: 'money', unmarked: 'today', tasks: 'more', orders: 'more', shopping: 'more', holidays: 'more', lists: 'more', settings: 'more' };
+const VIEWS = { today: V.todayView, calendar: V.calendarView, students: V.studentsView, money: V.moneyView, more: V.moreView, class: V.classView, batch: V.batchView, student: V.studentView, pending: V.pendingView, unmarked: V.unmarkedView, tasks: V.tasksView, orders: V.ordersView, shopping: V.shoppingView, holidays: V.holidaysView, lists: V.listsView, settings: V.settingsView };
 const route = () => location.hash.replace(/^#\//, '').split('/').map(decodeURIComponent);
 
 /* ---------- drawing ---------- */
@@ -49,6 +49,7 @@ const menu = (title, items) => { const s = sheet({ title, body: `<div class="car
 const ACT = {
   'batch-new': () => F.batchForm(null, done), batch: d => F.batchForm(d.id, done),
   'student-new': d => F.studentForm(null, d.b, done), student: d => F.studentForm(d.id, null, done),
+  'batch-students': d => F.batchStudentsForm(d.b, done), place: d => F.placeForm(d.id, done), 'place-new': () => F.placeForm(null, done), subject: d => F.subjectForm(d.id, done), 'subject-new': () => F.subjectForm(null, done),
   extra: d => F.oneOffForm({ kind: 'extra', batchId: d.id }, done), 'class-new': () => F.oneOffForm({ kind: 'extra' }, done), 'class-edit': d => F.classForm(d.id, done), pick: d => F.pickForm(d.id, done), merge: d => F.mergeForm(d.id, done), makeup: d => F.oneOffForm({ kind: 'makeup', forId: d.id, studentId: d.s }, done),
   'class-cancel': d => F.cancelForm(d.id, done), rate: d => F.rateForm(d.id, done),
   'class-restore': d => { F.patchClass(d.id, { cancelled: false, needsMakeup: false, reason: '' }); render(); },
@@ -71,7 +72,7 @@ const ACT = {
     const o = L.findOcc(S, d.id), v = o.mark === d.v ? null : d.v;
     // The rate is saved with the class, so changing the batch rate later never changes past earnings.
     F.patchClass(d.id, { mark: v, rate: v ? L.rateOf(o) : o.rec.rate ?? null }); render();
-    if (v === 'present' && o.batch.place === 'center') toast(`Marked present. ${settingsMoney(L.rateOf(o))} added.`);
+    if (v === 'present' && L.perClass(S, o.batch.place)) toast(`Marked present. ${settingsMoney(L.rateOf(o))} added.`);
   },
   att(d) { const o = L.findOcc(S, d.id); F.markStudents(d.id, { [d.s]: o.rec.attendance?.[d.s] === d.v ? null : d.v }); render(); },
   'all-present'(d) { F.markStudents(d.id, Object.fromEntries(d.s.split(' ').map(i => [i, 'p']))); render(); },
@@ -81,7 +82,7 @@ const ACT = {
   task: d => F.taskForm(d.id, null, done), 'task-new': () => F.taskForm(null, null, done), 'task-done': d => { F.toggleTask(d.id); render(); },
   order: d => F.orderForm(d.id, done), 'order-new': () => F.orderForm(null, done), holiday: d => F.holidayForm(d.id, null, done), 'holiday-new': () => F.holidayForm(null, null, done),
   shop: d => F.shopForm(d.id, done), bought(d) { const i = get('shopping', d.id); put('shopping', { ...i, bought: !i.bought, boughtOn: i.bought ? null : L.today() }); render(); if (!i.bought && !i.cost) toast('Bought', 'Add cost', () => F.shopForm(d.id, done)); },
-  fee: d => F.feeForm(d.id, d.v, done), 'center-pay': d => F.centerPayForm(d.v, done),
+  fee: d => F.feeForm(d.id, d.v, done), 'center-pay': d => F.placePayForm(d.v, d.id, done),
   'see-tomorrow': () => { ui.calView = 'day'; ui.calDate = L.addDays(L.today(), 1); go('#/calendar'); },
   'cal-view': d => { ui.calView = d.v; render(); }, 'cal-today': () => { ui.calDate = L.today(); render(); }, 'cal-pick': d => { ui.calDate = d.v; render(); },
   'cal-move'(d) { const n = Number(d.v); ui.calDate = ui.calView === 'day' ? L.addDays(ui.calDate, n) : ui.calView === 'week' ? L.addDays(ui.calDate, 7 * n) : L.dayInMonth(L.addMonths(L.monthOf(ui.calDate), n), Number(ui.calDate.slice(8))); render(); },

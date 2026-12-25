@@ -23,6 +23,10 @@ so save a backup first and restore it there.
 Change `VERSION` in `sw.js`, then push to `main`. The app then offers an "Update" button.
 Add any new file to the list in `sw.js` too (a test checks this).
 
+## Locations and subjects
+
+Both lists are edited in the app under **More**. They are stored in settings, and a deleted entry is only hidden so older classes keep its name and earnings.
+
 ## Files
 
 | File | What it does |

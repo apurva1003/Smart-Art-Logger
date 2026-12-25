@@ -75,7 +75,8 @@ export function readBackup(text) {
   let f; try { f = JSON.parse(text); } catch { throw new Error('This file is not an Sm-Art backup.'); }
   if (f?.app !== MARK || !f.data) throw new Error('This file is not an Sm-Art backup.');
   if (f.version > VERSION) throw new Error('This backup is from a newer version of the app. Update the app first.');
-  const need = { batches: r => Array.isArray(r.slots), students: r => Array.isArray(r.batchIds) && typeof r.name === 'string' };
+  const list = x => x == null || (Array.isArray(x) && x.length > 0 && x.every(i => i && typeof i.id === 'string' && typeof i.name === 'string'));
+  const need = { settings: r => list(r.places) && list(r.subjects), batches: r => Array.isArray(r.slots), students: r => Array.isArray(r.batchIds) && typeof r.name === 'string' };
   for (const c of COLLECTIONS) {
     const rows = f.data[c] ?? [];
     if (!Array.isArray(rows) || rows.some(r => !r || typeof r.id !== 'string' || (!r.deleted && need[c] && !need[c](r))))

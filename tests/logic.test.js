@@ -51,10 +51,10 @@ test('center pay counts attended classes at the rate saved with each class', () 
   const S = state({ batches: [batch({ rate: 900 })], sessions: [rec('2026-12-01', { mark: 'present', rate: 500 }), rec('2026-12-08', { mark: 'absent', rate: 500 }),
     rec('2026-12-15', { mark: 'present', rate: 650 }), { id: 'm', kind: 'makeup', batchId: 'b1', date: '2026-12-16', start: '10:00', end: '11:00', mark: 'present', rate: 500 }],
     centerpay: [{ id: '2026-12', payments: [{ amount: 1000, date: '2027-01-03' }] }] });
-  const c = L.centerMonth(S, '2026-12');
+  const c = L.placeMonth(S, '2026-12', 'center');
   assert.equal(c.earned, 1650); assert.equal(c.due, 650); assert.equal(c.missed.length, 1);
-  assert.equal(L.centerPending(S, '2026-12-28').length, 0);
-  assert.equal(L.centerPending(S, '2027-01-02').length, 1);
+  assert.equal(L.payPending(S, '2026-12-28').length, 0);
+  assert.equal(L.payPending(S, '2027-01-02').length, 1);
 });
 test('fees: a new fee never changes earlier months; part payments and overdue', () => {
   const st = { id: 'a', name: 'A', batchIds: [], joined: '2024-01-01', feeStart: '2026-10', feeHistory: [{ from: '2026-10', amount: 1000 }] };
@@ -89,7 +89,7 @@ test('summary counts money by the day it was received', () => {
     orders: [{ id: 'o', price: 900, status: 'making', payments: [{ amount: 300, date: '2026-12-02' }, { amount: 100, date: '2026-11-02' }] }],
     shopping: [{ id: 'x', bought: true, boughtOn: '2026-12-05', cost: 120 }] });
   const m = L.summary(S, '2026-12');
-  assert.equal(m.received, 300); assert.equal(m.center.earned, 500); assert.equal(m.rate, 67); assert.equal(m.spent, 120);
+  assert.equal(m.received, 300); assert.equal(m.places[0].pay.earned, 500); assert.equal(m.rate, 67); assert.equal(m.spent, 120);
 });
 test('calendar file skips cancelled and moved classes, and adds the moved one', () => {
   const S = state({ batches: [batch({ name: 'Kids, level 1' })], sessions: [rec('2026-12-08', { cancelled: true }), rec('2026-12-15', { date: '2026-12-16', start: '10:00', end: '11:00' })] });
@@ -101,12 +101,12 @@ test('a deleted weekly class stays off the calendar, its earnings and the calend
   const S = state({ batches: [batch()], sessions: [rec('2026-12-08', { mark: 'present', rate: 500, removed: true }), rec('2026-12-15', { date: '2026-12-16', removed: true })] });
   assert.deepEqual(dec(S).map(o => o.date), ['2026-12-01', '2026-12-22', '2026-12-29']);
   assert.equal(L.findOcc(S, 'b1~s1~2026-12-08'), null);
-  assert.equal(L.centerMonth(S, '2026-12').earned, 0);
+  assert.equal(L.placeMonth(S, '2026-12', 'center').earned, 0);
   assert.match(L.icsFile(L.classEvents(S, S.batches, '2026-12-02')), /EXDATE:20261208T160000/);
 });
 test('a one-off class needs no batch', () => {
   const S = state({ students: [{ id: 'a', name: 'A', batchIds: [] }], sessions: [{ id: 'x', kind: 'extra', title: 'Workshop', place: 'center', subject: 'art', date: '2026-12-09', start: '10:00', end: '11:00', rate: 800, mark: 'present', studentIds: ['a'] }] });
-  assert.equal(dec(S)[0].batch.name, 'Workshop'); assert.equal(L.roster(S, L.findOcc(S, 'x')).length, 1); assert.equal(L.centerMonth(S, '2026-12').earned, 800);
+  assert.equal(dec(S)[0].batch.name, 'Workshop'); assert.equal(L.roster(S, L.findOcc(S, 'x')).length, 1); assert.equal(L.placeMonth(S, '2026-12', 'center').earned, 800);
 });
 test('students typed in later still appear on earlier classes', () => {
   const S = state({ batches: [batch()], students: [{ id: 'a', name: 'A', batchIds: ['b1'], joined: '' }, { id: 'b', name: 'B', batchIds: ['b1'], joined: '2026-12-20' }, { id: 'c', name: 'C', batchIds: ['b1'], joined: '', left: '2026-11-30' }] });
@@ -135,12 +135,29 @@ test('class states', () => {
   const s = o => L.stateOf({ status: 'on', date: '2026-12-08', end: '17:00', ...o }, '2026-12-08', '16:00');
   assert.deepEqual([s({}), s({ end: '15:00' }), s({ date: '2026-12-01' }), s({ mark: 'present' }), s({ mark: 'absent' }), s({ status: 'cancelled', mark: 'present' })], ['upcoming', 'unmarked', 'unmarked', 'done', 'missed', 'cancelled']);
 });
+test('added locations have their own pay, and deleting one keeps its history', () => {
+  const places = [...L.DEFAULT_PLACES, { id: 'cafe', name: 'Cafe', pay: 'session', tone: 'amber' }];
+  const S = state({ batches: [batch(), batch({ id: 'b2', place: 'cafe', slots: [] })], settings: [{ id: 'main', places }],
+    sessions: [rec('2026-12-01', { mark: 'present', rate: 500 }), { id: 'x', kind: 'extra', batchId: 'b2', date: '2026-12-02', start: '10:00', end: '11:00', mark: 'present', rate: 900 }],
+    centerpay: [{ id: '2026-12', payments: [{ amount: 500, date: '2026-12-30' }] }] });
+  assert.deepEqual(L.payPending(S, '2027-01-02').map(c => [c.place.name, c.due]), [['Cafe', 900]]);
+  places[2].gone = true;
+  assert.equal(L.listOf(S, 'places').length, 2); assert.equal(L.payPending(S, '2027-01-02').length, 1);
+  assert.equal(L.payPlaces(S, '2026-11').length, 1); assert.equal(L.summary(S, '2026-12').places.length, 3);
+});
+test('one class can be at another location than its batch', () => {
+  const S = state({ batches: [batch()], sessions: [rec('2026-12-01', { mark: 'present', rate: 500, place: 'home' })] });
+  assert.equal(dec(S)[0].batch.place, 'home'); assert.equal(dec(S)[1].batch.place, 'center'); assert.equal(L.placeMonth(S, '2026-12', 'center').earned, 0);
+});
+test('setting a fee again cancels a planned stop', () => {
+  assert.deepEqual(L.setFee({ feeHistory: [{ from: '2026-10', amount: 1000 }, { from: '2027-01', amount: 0 }] }, 1000, '2026-12'), [{ from: '2026-10', amount: 1000 }]);
+});
 test('every theme has a full, readable set of colours', () => {
   const css = readFileSync(new URL('css/style.css', root), 'utf8');
   const lum = h => { h = h.length === 4 ? h.replace(/\w/g, '$&$&') : h; const [r, g, b] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
   const pairs = ['ink bg', 'ink card', 'ink field', 'ink fill', 'ink clay-bg', 'ink sage-bg', 'ink honey-bg', 'ink raise', 'ink-2 fill', 'soft bg', 'soft card', 'soft field', 'soft fill', 'clay bg', 'clay card', 'sage card', 'on clay', 'on sage', 'on bad',
-    'clay-ink clay-bg', 'clay-ink card', 'sage-ink sage-bg', 'sage-ink card', 'honey-ink honey-bg', 'bad bad-bg', 'bad card', 'bad bg'];
+    'clay-ink clay-bg', 'clay-ink card', 'sage-ink sage-bg', 'sage-ink card', 'honey-ink honey-bg', 'honey card', 'slate card', 'slate-ink slate-bg', 'ink slate-bg', 'teal card', 'teal-ink teal-bg', 'ink teal-bg', 'bad bad-bg', 'bad card', 'bad bg'];
   const bad = [];
   for (const [name] of L.THEMES) {
     const line = css.split('\n').find(l => l.includes(`[data-theme=${name}] {`)); assert.ok(line, name);

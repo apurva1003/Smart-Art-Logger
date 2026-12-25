@@ -1,7 +1,7 @@
 // Every add and edit form.
 import * as L from './logic.js';
 import { S, get, put, remove, uid, photo } from './db.js';
-import { esc, fmt, fmtMonth, near, money, plural, DAY, PLACE, icon, btn, field, row, choice, checks, toggle, sheet, ask, toast, shrinkPhoto, giveFile, span } from './ui.js';
+import { esc, fmt, fmtMonth, near, money, plural, DAY, placeName, options, firstOf, SUBJECT_ICONS, icon, btn, field, row, choice, checks, toggle, sheet, ask, toast, shrinkPhoto, giveFile, span } from './ui.js';
 import { ORDER_STATUS } from './views.js';
 
 const num = v => (v === '' || v == null ? 0 : Math.max(0, Number(v) || 0));
@@ -16,28 +16,106 @@ export function patchClass(id, patch) {
   return put('sessions', { ...base, ...patch });
 }
 
+/* ---------- who is in a batch ---------- */
+const active = () => S.students.filter(s => !s.left).sort((a, b) => a.name.localeCompare(b.name));
+// Fees stop after this month when a student has no batch with monthly fees left, and resume if they return.
+function syncFee(id) {
+  const s = get('students', id), next = L.addMonths(L.monthOf(L.today()), 1);
+  if (!s.feeHistory?.length) return;
+  const pays = s.batchIds.some(i => { const b = get('batches', i); return b && !L.perClass(S, b.place); }), stop = x => x.from === next && !x.amount;
+  if (!pays && L.feeRate(s, next)) put('students', { ...s, feeHistory: L.setFee(s, 0, next) });
+  else if (pays && s.feeHistory.length > 1 && s.feeHistory.some(stop)) put('students', { ...s, feeHistory: s.feeHistory.filter(x => !stop(x)) });
+}
+function setMember(id, batchId, on) {
+  const s = get('students', id), rest = s.batchIds.filter(i => i !== batchId);
+  put('students', { ...s, batchIds: on ? [...rest, batchId] : rest }); syncFee(id);
+}
+export function batchStudentsForm(id, done) {
+  const b = get('batches', id), others = active().filter(s => !s.batchIds.includes(id));
+  if (!others.length) return studentForm(null, id, done);
+  sheet({
+    title: `Add to ${esc(b.name)}`, submit: 'Add to batch',
+    body: `${checks('From your students', 'who', [], others.map(s => [s.id, s.name]))}<button type="button" class="btn" data-new>${icon('plus')}New student</button>`,
+    onOpen: (f, close) => { f.querySelector('[data-new]').onclick = () => { close(); studentForm(null, id, done); }; },
+    save(d, f) {
+      const ids = [...f.querySelectorAll('[name=who]:checked')].map(c => c.value);
+      if (!ids.length) return 'Tick at least one student.';
+      ids.forEach(i => setMember(i, id, true)); done();
+      toast(!L.perClass(S, b.place) && ids.some(i => !L.feeRate(get('students', i), L.monthOf(L.today()))) ? 'Added. Some still need a monthly fee.' : `${plural(ids.length, 'student')} added`);
+    },
+  });
+}
+
+/* ---------- locations and subjects ---------- */
+// Deleting only hides an entry (`gone`), so older classes keep its name. Adding the same name brings it back.
+const saveList = (key, item) => {
+  const s = L.settingsOf(S), has = s[key].some(x => x.id === item.id);
+  put('settings', { ...s, [key]: has ? s[key].map(x => (x.id === item.id ? item : x)) : [...s[key], item] });
+};
+const twinOf = (key, name, id) => L.settingsOf(S)[key].find(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase());
+const dropFrom = (key, item, what, done) => ({ label: 'Delete', async run() {
+  if (L.listOf(S, key).length < 2) { toast(`Keep at least one ${what}.`); return false; }
+  const field = key === 'places' ? 'place' : 'subject', n = S.batches.filter(b => !b.ended && b[field] === item.id).length;
+  if (!await ask(`Delete ${esc(item.name)}?`, `${n ? `${plural(n, 'batch still uses', 'batches still use')} it and will keep it until you change ${n === 1 ? 'that batch' : 'them'}. ` : ''}You will not be able to choose it for new classes. Past classes and earnings stay.`, 'Delete')) return false;
+  saveList(key, { ...item, gone: true }); done(); toast(`${item.name} deleted`, 'Undo', () => { saveList(key, item); done(); }, 8000);
+} });
+const PAY = [['session', 'I am paid per class'], ['monthly', 'Students pay monthly']];
+export function placeForm(id, done) {
+  const p = id && L.placeOf(S, id), used = p && [...S.batches, ...S.sessions].some(x => x.place === id), taken = L.listOf(S, 'places').map(x => x.tone);
+  sheet({
+    title: p ? 'Edit location' : 'New location',
+    body: `${field('Name', 'name', p?.name, { required: true, ph: 'e.g. Community hall' })}
+      ${used ? `<p class="meta">${p.pay === 'session' ? 'You are paid per class here.' : 'Students pay a monthly fee here.'} This cannot change now because classes already use it.</p>` : choice('How does payment work here?', 'pay', p?.pay || 'session', PAY)}
+      ${choice('Colour', 'tone', p?.tone || L.TONES.find(t => !taken.includes(t)) || 'slate', L.TONES.map((t, i) => [t, `<i class="colour place ${t}" role="img" aria-label="Colour ${i + 1}"></i>`]))}`,
+    save(d) {
+      const name = trim(d.name), twin = twinOf('places', name, id); if (!name) return 'Please name the location.';
+      if (twin && (!twin.gone || p)) return twin.gone ? 'You deleted a location with this name. Add it as a new location to bring it back.' : 'You already have a location with this name.';
+      const reused = twin && [...S.batches, ...S.sessions].some(x => x.place === twin.id);
+      saveList('places', { ...(p || twin || { id: uid() }), name, pay: used ? p.pay : reused ? twin.pay : d.pay, tone: d.tone, gone: false }); done(); toast('Location saved');
+    },
+    danger: p && dropFrom('places', p, 'location', done),
+  });
+}
+export function subjectForm(id, done) {
+  const x = id && L.subjectOf(S, id);
+  sheet({
+    title: x ? 'Edit subject' : 'New subject',
+    body: `${field('Name', 'name', x?.name, { required: true, ph: 'e.g. Pottery' })}${choice('Icon', 'icon', x?.icon || 'star', SUBJECT_ICONS.map(([k, l]) => [k, icon(k) + l]))}`,
+    save(d) {
+      const name = trim(d.name), twin = twinOf('subjects', name, id); if (!name) return 'Please name the subject.';
+      if (twin && (!twin.gone || x)) return twin.gone ? 'You deleted a subject with this name. Add it as a new subject to bring it back.' : 'You already have a subject with this name.';
+      saveList('subjects', { ...(x || twin || { id: uid() }), name, icon: d.icon, gone: false }); done(); toast('Subject saved');
+    },
+    danger: x && dropFrom('subjects', x, 'subject', done),
+  });
+}
+
 /* ---------- batches ---------- */
 const slotRow = v => `<div class="slot" data-slot="${esc(v.id)}"><select aria-label="Day">${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${d === v.day ? 'selected' : ''}>${DAY[d]}</option>`).join('')}</select><input type="time" aria-label="Starts" value="${v.start}" required><span>to</span><input type="time" aria-label="Ends" value="${v.end}" required><button type="button" class="round small" data-del aria-label="Remove this time">${icon('x')}</button></div>`;
 const readSlots = f => [...f.querySelectorAll('.slot')].map(r => { const [a, b] = r.querySelectorAll('input'); return { id: r.dataset.slot, day: Number(r.querySelector('select').value), start: a.value, end: b.value }; });
 
 export function batchForm(id, done) {
   const b = id && get('batches', id), t = L.today();
+  const who = active();
   const slots = b ? L.currentSlots(b) : [{ id: uid(), day: 1, start: '16:00', end: '17:00' }];
   sheet({
     title: b ? 'Edit batch' : 'New batch',
     body: `${field('Batch name', 'name', b?.name, { required: true, ph: 'e.g. Saturday crochet' })}
-      ${b ? `<p class="meta">${PLACE[b.place]}</p>` : choice('Where', 'place', 'center', Object.entries(PLACE))}
-      ${choice('Teaching', 'subject', b?.subject || 'art', [['art', 'Art'], ['crochet', 'Crochet'], ['both', 'Both']])}
+      ${choice('Where', 'place', b?.place || firstOf('places'), options('places', b?.place))}
+      ${b ? `<div data-past>${toggle('Also move classes already marked', 'past', false)}</div>` : ''}
+      ${choice('Teaching', 'subject', b?.subject || firstOf('subjects'), options('subjects', b?.subject))}
       <div data-rate>${field('Earning per session', 'rate', b?.rate ?? '', { type: 'number', hint: b ? 'Applies to classes you have not marked yet.' : 'You can change it for any single session.' })}</div>
       ${b?.ended ? '' : `<fieldset class="field"><legend>Weekly class times</legend><div data-slots>${slots.map(slotRow).join('')}</div><button type="button" class="btn small" data-more>${icon('plus')}Add another day</button>${b ? '<small>New times start from today. Past classes stay as they were.</small>' : ''}</fieldset><p class="hint-warn" data-clash hidden></p>`}
       ${field('Batch starts on', 'startDate', b?.startDate || t, { type: 'date', required: true, hint: b ? 'Move it earlier to record older classes. Classes you have already marked always stay.' : 'Choose an earlier date to record past classes.' })}
+      ${who.length ? checks('Students', 'student', b ? who.filter(s => s.batchIds.includes(b.id)).map(s => s.id) : [], who.map(s => [s.id, s.name])) : ''}
       ${field('Notes', 'notes', b?.notes, { area: true, rows: 2 })}`,
     onOpen(f) {
       f.querySelector('[data-more]')?.addEventListener('click', () => { const last = readSlots(f).pop(); f.querySelector('[data-slots]').insertAdjacentHTML('beforeend', slotRow({ id: uid(), day: ((last?.day ?? 0) + 1) % 7, start: last?.start || '16:00', end: last?.end || '17:00' })); f.dispatchEvent(new Event('input')); });
       f.addEventListener('click', e => { const x = e.target.closest('[data-del]'); if (x) { x.closest('.slot').remove(); f.dispatchEvent(new Event('input')); } });
     },
     onInput(f) {
-      f.querySelector('[data-rate]').hidden = (b?.place || f.elements.place.value) !== 'center';
+      f.querySelector('[data-rate]').hidden = !L.perClass(S, f.elements.place.value);
+      if (b) f.querySelector('[data-past]').hidden = f.elements.place.value === b.place;
       const w = f.querySelector('[data-clash]'); if (!w) return;
       const c = L.weeklyClashes(S, readSlots(f).filter(s => s.start && s.end), b?.id); w.hidden = !c.length; w.textContent = c.length ? `Time clash with ${c.join(', ')}. You can still save.` : '';
     },
@@ -47,7 +125,7 @@ export function batchForm(id, done) {
       if (next?.some(s => !s.start || !s.end || s.end <= s.start)) return 'Each class must end after it starts.';
       if (b?.ended && d.startDate > b.ended) return 'The start date is after the batch ended.';
       const moved = b && d.startDate !== b.startDate;
-      const rec = { ...(b || { slots: [] }), startDate: d.startDate, ...(moved ? { slots: L.moveStart(b, d.startDate) } : {}), name: trim(d.name), place: b?.place || d.place, subject: d.subject, rate: num(d.rate), notes: trim(d.notes) };
+      const rec = { ...(b || { slots: [] }), startDate: d.startDate, ...(moved ? { slots: L.moveStart(b, d.startDate) } : {}), name: trim(d.name), place: d.place, subject: d.subject, rate: num(d.rate), notes: trim(d.notes) };
       let plan = null;
       const early = moved ? S.sessions.filter(r => r.batchId === b.id && r.kind === 'regular' && !r.mark && !r.removed && r.odate < d.startDate) : [];
       if (next) {
@@ -56,10 +134,18 @@ export function batchForm(id, done) {
         if (lost.length && !await ask('Remove planned classes?', `${plural(lost.length, 'class has', 'classes have')} notes and will leave your calendar with this change.`, 'Remove them')) return 'Nothing was changed.';
         rec.slots = plan.slots;
       }
-      const saved = put('batches', rec);
+      if (b && d.place !== b.place) for (const r of S.sessions.filter(r => r.batchId === b.id && r.mark)) {
+        // Marked classes stay where they were held, unless she asks to move them too.
+        if (!d.past) { if (!r.place) put('sessions', { ...r, place: b.place }); continue; }
+        put('sessions', { ...r, place: null, rate: L.perClass(S, d.place) && !L.perClass(S, r.place || b.place) ? r.rate || num(d.rate) : r.rate });
+      }
+      const saved = put('batches', rec), picked = new Set([...f.querySelectorAll('[name=student]:checked')].map(c => c.value));
+      for (const s of who) if (picked.has(s.id) !== s.batchIds.includes(saved.id)) setMember(s.id, saved.id, picked.has(s.id));
+      S.students.filter(s => s.batchIds.includes(saved.id)).forEach(s => syncFee(s.id));
+      const free = L.perClass(S, d.place) ? [] : [...picked].filter(i => !L.feeRate(get('students', i), L.monthOf(t)));
       for (const m of plan?.moves || []) { remove('sessions', m.old); put('sessions', m.rec); }
       for (const r of plan?.dropped || []) remove('sessions', r.id);
-      done(b ? null : `#/batch/${encodeURIComponent(saved.id)}`); toast(b ? 'Batch saved' : 'Batch added. Now add its students.');
+      done(b ? null : `#/batch/${encodeURIComponent(saved.id)}`); toast(free.length ? 'Saved. Some students still need a monthly fee.' : b ? 'Batch saved' : picked.size ? 'Batch added' : 'Batch added. Now add its students.');
     },
     danger: b && {
       label: b.ended ? 'Delete batch' : 'End batch', async run() {
@@ -85,7 +171,7 @@ export function batchForm(id, done) {
 export function studentForm(id, batchId, done, added) {
   const s = id && get('students', id), now = L.monthOf(L.today());
   const opts = S.batches.filter(b => !b.ended || s?.batchIds.includes(b.id)).map(b => [b.id, b.name]);
-  const isHome = f => [...f.querySelectorAll('[name=batch]:checked')].some(c => get('batches', c.value)?.place === 'home');
+  const isHome = f => [...f.querySelectorAll('[name=batch]:checked')].some(c => { const b = get('batches', c.value); return b && !L.perClass(S, b.place); });
   sheet({
     title: s ? 'Edit student' : 'New student',
     body: `${field('Name', 'name', s?.name, { required: true })}
@@ -155,17 +241,18 @@ export function classForm(id, done) {
   const o = L.findOcc(S, id), r = o.rec, one = o.batch.oneOff, past = o.date <= L.today();
   sheet({
     title: 'Edit class',
-    body: `${one ? oneOffFields(r) : `<p class="meta">${esc(o.batch.name)}. Changes here are for this class only.</p>`}${when(o.date, o.start, o.end)}
+    body: `${one ? oneOffFields(r) : `<p class="meta">${esc(o.batch.name)}. Changes here are for this class only.</p>${choice('Where', 'place', o.batch.place, options('places', o.batch.place))}`}${when(o.date, o.start, o.end)}
       <div data-rate>${field('Earning for this session', 'rate', L.rateOf(o), { type: 'number' })}</div>
       ${field('Plan', 'plan', r.plan, { area: true, rows: 2 })}${past ? field('What did you do?', 'log', r.log, { area: true, rows: 2 }) + field('Next time', 'next', r.next, { area: true, rows: 2 }) : ''}`,
     onOpen: f => { if (!one) f.dataset.batch = o.batch.id; },
-    onInput(f) { clashHint(f, id); f.querySelector('[data-rate]').hidden = (one ? f.elements.place.value : o.batch.place) !== 'center'; },
+    onInput(f) { clashHint(f, id); f.querySelector('[data-rate]').hidden = !L.perClass(S, f.elements.place.value); },
     save(d) {
       if (one && !trim(d.title)) return 'Please name the class.';
       if (d.end <= d.start) return 'The class must end after it starts.';
       if (o.mark && d.date > L.today()) return 'Attendance is already marked, so this class cannot move to a future date.';
       const p = { plan: d.plan }; if (past) Object.assign(p, { log: d.log, next: d.next });
       if (one) Object.assign(p, { title: trim(d.title), place: d.place, subject: d.subject });
+      else if (d.place !== o.batch.place) p.place = d.place;
       if (d.date !== o.date || d.start !== o.start || d.end !== o.end) Object.assign(p, { date: d.date, start: d.start, end: d.end });
       if (d.rate !== '' && num(d.rate) !== L.rateOf(o)) p.rate = num(d.rate);
       patchClass(id, p); done(); toast('Class saved');
@@ -185,8 +272,7 @@ export async function deleteClass(id, done) {
   done('gone');
   toast('Class deleted', 'Undo', () => { put('sessions', o.kind === 'regular' ? { ...get('sessions', id), removed: false } : o.rec); done(); }, 8000);
 }
-const oneOffFields = r => `${field('Class name', 'title', r?.title, { ph: 'e.g. Holiday workshop' })}${choice('Where', 'place', r?.place || 'center', Object.entries(PLACE))}${choice('Teaching', 'subject', r?.subject || 'art', [['art', 'Art'], ['crochet', 'Crochet'], ['both', 'Both']])}`;
-const active = () => S.students.filter(s => !s.left).sort((a, b) => a.name.localeCompare(b.name));
+const oneOffFields = r => `${field('Class name', 'title', r?.title, { ph: 'e.g. Holiday workshop' })}${choice('Where', 'place', r?.place || firstOf('places'), options('places', r?.place))}${choice('Teaching', 'subject', r?.subject || firstOf('subjects'), options('subjects', r?.subject))}`;
 // kind 'makeup' (optionally for one class and one student) or 'extra' (for a batch, or on its own)
 export function oneOffForm({ kind, batchId, forId, studentId, date }, done) {
   const src = forId && L.findOcc(S, forId), live = S.batches.filter(b => !b.ended || b.id === src?.batch.id), extra = kind === 'extra';
@@ -202,7 +288,7 @@ export function oneOffForm({ kind, batchId, forId, studentId, date }, done) {
     onInput(f) {
       clashHint(f); if (!extra) return;
       f.querySelectorAll('[data-one]').forEach(x => { x.hidden = !!f.elements.batchId.value; });
-      f.querySelector('[data-rate]').hidden = f.elements.place.value !== 'center';
+      f.querySelector('[data-rate]').hidden = !L.perClass(S, f.elements.place.value);
     },
     save(d, f) {
       const one = extra && !d.batchId;
@@ -251,13 +337,13 @@ export function holidayForm(id, date, done) {
   const h = id && get('holidays', id);
   sheet({
     title: h ? 'Edit holiday' : 'New holiday',
-    body: `${field('Name', 'title', h?.title, { required: true, ph: 'e.g. Diwali break' })}${row(field('From', 'from', h?.from || date || L.today(), { type: 'date', required: true }), field('To', 'to', h?.to || h?.from || date || L.today(), { type: 'date', required: true }))}${choice('No classes at', 'scope', h?.scope || 'all', [['all', 'Both'], ...Object.entries(PLACE)])}`,
+    body: `${field('Name', 'title', h?.title, { required: true, ph: 'e.g. Diwali break' })}${row(field('From', 'from', h?.from || date || L.today(), { type: 'date', required: true }), field('To', 'to', h?.to || h?.from || date || L.today(), { type: 'date', required: true }))}${choice('No classes at', 'scope', h?.scope || 'all', [['all', 'All locations'], ...options('places', h?.scope)])}`,
     save(d) { if (!trim(d.title)) return 'Please name the holiday.'; if (d.to < d.from) return 'The last day is before the first day.'; put('holidays', { ...(h || {}), title: trim(d.title), from: d.from, to: d.to, scope: d.scope }); done(); toast('Holiday saved'); },
     danger: h && { label: 'Delete', run() { remove('holidays', h.id); done(); } },
   });
 }
 
-/* ---------- payments (fees, center pay, orders) ---------- */
+/* ---------- payments (fees, pay per class, orders) ---------- */
 const payList = l => l.length ? `<div class="log">${l.map(p => `<div><strong>${fmt(p.date)}</strong><span>${esc(p.how || '')}</span><b>${money(p.amount)}</b><button type="button" class="round small" data-unpay="${esc(p.id)}" aria-label="Remove payment of ${money(p.amount)}">${icon('x')}</button></div>`).join('')}</div>` : '';
 const payFields = amount => row(field('Amount received', 'pay', amount || '', { type: 'number' }), field('Date', 'payDate', L.today(), { type: 'date' })) + choice('How', 'how', 'UPI', [['UPI', 'UPI'], ['Cash', 'Cash'], ['Bank', 'Bank']]);
 const newPay = d => (num(d.pay) ? [{ id: uid(), amount: num(d.pay), date: ID.test(d.payDate) ? d.payDate : L.today(), how: d.how }] : []);
@@ -284,13 +370,13 @@ export function feeForm(studentId, month, done) {
     },
   });
 }
-export function centerPayForm(month, done) {
-  const c = L.centerMonth(S, month);
+export function placePayForm(month, placeId, done) {
+  const c = L.placeMonth(S, month, placeId), id = L.payId(month, placeId);
   sheet({
-    title: `Art center, ${fmtMonth(month)}`, submit: 'Save payment',
-    body: `<p>Earned ${money(c.earned)} for ${plural(c.attended.length, 'session')}. ${c.due ? `${money(c.due)} pending.` : 'Fully received.'}</p>${payList(c.rec?.payments || [])}${payFields(c.due)}`,
-    onOpen: unpay('centerpay', month, () => centerPayForm(month, done), done),
-    save(d) { const p = newPay(d); if (!p.length) return 'Enter the amount you received.'; put('centerpay', { ...(c.rec || { id: month, month }), payments: [...(c.rec?.payments || []), ...p] }); done(); toast('Payment saved'); },
+    title: `${esc(c.place.name)}, ${fmtMonth(month)}`, submit: 'Save payment',
+    body: `<p>Earned ${money(c.earned)} for ${plural(c.attended.length, 'class', 'classes')}. ${c.due ? `${money(c.due)} pending.` : 'Fully received.'}</p>${payList(c.rec?.payments || [])}${payFields(c.due)}`,
+    onOpen: unpay('centerpay', id, () => placePayForm(month, placeId, done), done),
+    save(d) { const p = newPay(d); if (!p.length) return 'Enter the amount you received.'; put('centerpay', { ...(c.rec || { id, month, place: placeId }), payments: [...(c.rec?.payments || []), ...p] }); done(); toast('Payment saved'); },
   });
 }
 
@@ -366,5 +452,5 @@ export const icsOrder = id => { const o = get('orders', id); return giveIcs('ord
 export const icsTask = id => { const t = get('tasks', id); return giveIcs('task', [{ uid: t.id, title: t.title, date: t.date, start: t.time || '09:00', rrule: { daily: 'FREQ=DAILY', weekly: 'FREQ=WEEKLY', monthly: 'FREQ=MONTHLY' }[t.repeat] }]); };
 export function icsFees() {
   const day = Math.min(28, L.settingsOf(S).feeDueDay), t = L.today(); let d = L.dayInMonth(L.monthOf(t), day); if (d < t) d = L.dayInMonth(L.addMonths(L.monthOf(t), 1), day);
-  return giveIcs('fees', [{ uid: 'monthly-fees', title: 'Collect home tuition fees', date: d, start: '10:00', rrule: `FREQ=MONTHLY;BYMONTHDAY=${day}` }]);
+  return giveIcs('fees', [{ uid: 'monthly-fees', title: 'Collect student fees', date: d, start: '10:00', rrule: `FREQ=MONTHLY;BYMONTHDAY=${day}` }]);
 }
