@@ -107,9 +107,15 @@ const SUBMIT = {
   'shop-add': d => put('shopping', { name: d.name, qty: '', bought: false }),
   'mat-add': (d, id) => F.patchClass(id, { materials: [...(L.findOcc(S, id).rec.materials || []), { name: d.name, ready: false }] }),
 };
+// Keep the keyboard open while tapping +, so the button does not move away under the finger.
+main.addEventListener('mousedown', e => { if (typing() && e.target.closest('.quick button')) e.preventDefault(); });
 main.addEventListener('submit', e => {
   e.preventDefault(); const f = e.target, k = f.dataset.submit, d = Object.fromEntries([...new FormData(f)].map(([a, b]) => [a, b.trim()]));
-  if (!Object.values(d)[0]) return; flush(); SUBMIT[k](d, f.dataset.id); render(); main.querySelector(`[data-submit="${k}"] input`)?.focus();
+  if (!Object.values(d)[0]) { // nothing typed: open the full task form, or start typing in the other lists
+    if (k === 'quick-task') F.taskForm(null, L.today(), done); else f.querySelector('input').focus();
+    return;
+  }
+  flush(); SUBMIT[k](d, f.dataset.id); render(); main.querySelector(`[data-submit="${k}"] input`)?.focus();
 });
 main.addEventListener('change', async e => {
   const el = e.target, k = el.dataset.setting;
